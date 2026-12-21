@@ -209,6 +209,9 @@ try {
   context.on('page', watch);
   for (const page of context.pages()) watch(page);
   const cdp = await context.browser().newBrowserCDPSession();
+  // 模拟扩展加载前已经打开的普通网页。
+  const oldPage = await context.newPage();
+  await oldPage.goto(base + '/article?before-install');
   await cdp.send('Extensions.loadUnpacked', { path: extensionPath });
 
   // 外部接口全部用假应答：词典用 tests/fixtures 里的样本，必应翻译按目标语言加前缀
@@ -1061,25 +1064,22 @@ try {
     await until('再次点面板按钮复用已有翻译页', () => panel.evaluate(() => !document.hidden), 3000);
     assert(context.pages().length === count, '面板按钮重复点击应复用翻译页');
     const panelId = await panel.evaluate(async () => (await chrome.tabs.getCurrent()).id);
-    const floatingReady = context.waitForEvent('page', { timeout: 5000 });
     await command('open-workbench', panelId);
-    const floating = await floatingReady;
-    await floating.locator('.wb textarea').waitFor({ timeout: 5000 });
-    assert(await floating.evaluate(async () => (await chrome.windows.getCurrent()).type === 'popup'), '受限页面必须使用小窗');
-    assert(await floating.locator('.wb textarea').inputValue() === '', '快捷键小窗不能读取独立页草稿');
-    // 窗口在 keydown 时已关闭，不能再向它发送 keyup。
-    await floating.keyboard.down('Escape').catch(err => {
-      if (!floating.isClosed()) throw err;
-    });
-    await until('Esc 关闭独立小窗', async () => floating.isClosed(), 3000);
-    assert(!panel.isClosed() && context.pages().length === count, 'Esc 只能关闭小窗');
-    const secondReady = context.waitForEvent('page', { timeout: 5000 });
-    await command('open-workbench', panelId);
-    const second = await secondReady;
-    await second.locator('.wb textarea').waitFor({ timeout: 5000 });
-    const secondId = await second.evaluate(async () => (await chrome.tabs.getCurrent()).id);
-    await command('open-workbench', secondId);
-    await until('快捷键收起受限页小窗', async () => second.isClosed(), 3000);
+    await sleep(350);
+    assert(context.pages().length === count && !panel.isClosed(), '受限页快捷键不应另开窗口或标签页');
+    await oldPage.bringToFront();
+    const oldId = await worker.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, oldPage.url());
+    const oldState = () => worker.evaluate(id => chrome.tabs.sendMessage(id, { type: 'debug:state' })
+      .then(r => r.data.workbench.open, () => null), oldId);
+    assert(await oldState() === null, '旧网页应没有接收端');
+    await oldPage.evaluate(() => { window.noReload = true; });
+    await command('open-workbench', oldId);
+    await until('旧网页自动补载后打开浮窗', async () => await oldState() === true, 4000);
+    assert(await oldPage.evaluate(() => window.noReload && !document.hidden), '补载不能刷新或切走原网页');
+    assert(context.pages().length === count, '旧网页快捷键不应另开窗口或标签页');
+    await command('open-workbench', oldId);
+    await until('再次按键关闭补载的浮窗', async () => await oldState() === false, 3000);
+    await oldPage.close();
     await panel.close();
     await article.bringToFront();
   });

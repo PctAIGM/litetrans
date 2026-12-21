@@ -1,5 +1,5 @@
 /**
- * 翻译面板的独立标签页版：供工具栏、右键菜单、划词卡片和无法注入快捷键浮窗的页面使用。
+ * 翻译面板的独立标签页版：供工具栏、右键菜单、划词卡片使用。
  * 面板内容和网页里弹出的那个是同一份（content/workbench/panel.js），这里只负责把它铺满标签页、
  * 接上发音和本地识别，并从 storage 读取别的入口（工具栏、右键菜单、划词卡片）送来的草稿。
  */
@@ -9,7 +9,6 @@ import { MSG, send } from '../../shared/messages.js';
 import { speakWithSynthesis, stopSpeaking } from '../../shared/tts.js';
 import { PANEL_CSS, createWorkbenchPanel } from '../../content/workbench/panel.js';
 
-const floating = new URLSearchParams(location.search).has('floating');
 const DRAFT_KEY = 'workbench:draft';
 
 let settings = await getSettings();
@@ -52,7 +51,7 @@ const panel = createWorkbenchPanel(shadow, {
   ocr: async (image) => (await send(MSG.OCR_LOCAL, { image })).text,
   speak: (text, lang) => speakWithSynthesis(text, lang),
   stopSpeaking,
-  onClose: floating ? () => window.close() : null,
+  onClose: null,
   draggable: false,
 });
 
@@ -78,17 +77,9 @@ async function loadDraft(draft) {
   panel.open({ text: draft.text, image: draft.image, sourceTab: draft.sourceTab });
 }
 
-if (floating) {
-  // 快捷键小窗不读取或监听独立标签页的草稿。
-  panel.open({});
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') window.close();
-  });
-} else {
-  chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes[DRAFT_KEY]?.newValue) loadDraft(changes[DRAFT_KEY].newValue);
-  });
-  const stored = await chrome.storage.local.get(DRAFT_KEY);
-  if (stored[DRAFT_KEY]) loadDraft(stored[DRAFT_KEY]);
-  else panel.open({});
-}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[DRAFT_KEY]?.newValue) loadDraft(changes[DRAFT_KEY].newValue);
+});
+const stored = await chrome.storage.local.get(DRAFT_KEY);
+if (stored[DRAFT_KEY]) loadDraft(stored[DRAFT_KEY]);
+else panel.open({});

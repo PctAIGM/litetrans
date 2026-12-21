@@ -70,22 +70,32 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 // ---------- 快捷键 ----------
 
-const FLOATING_URL = chrome.runtime.getURL('pages/workbench/index.html?floating=1');
-
+// 安装或重载扩展前已打开的标签页可能没有消息接收端。只在缺少接收端时补载，
+// 避免已处理的 toggle 因回包丢失被再次执行。
 async function togglePanel(tab, lookup) {
   const current = tab?.id ? tab : await activeTab();
-  if (current?.id && isTranslatableUrl(current.url)) {
-    const response = await sendToTab(current.id, MSG.WORKBENCH_TOGGLE, { lookup }).catch(() => null);
-    if (response?.ok) return;
+  if (!current?.id) throw new Error('找不到当前标签页');
+  const toggle = () => sendToTab(current.id, MSG.WORKBENCH_TOGGLE, { lookup });
+  try {
+    if ((await toggle())?.ok) return;
+  } catch (err) {
+    if (!err.message?.includes('Receiving end does not exist')) {
+      throw new Error('网页未响应，请稍后再按快捷键');
+    }
+    if (current.url && !isTranslatableUrl(current.url)) {
+      throw new Error('此页面不支持页内浮窗，请在普通网页使用快捷键');
+    }
+    try {
+      const [loaded] = await chrome.scripting.executeScript({
+        target: { tabId: current.id, frameIds: [0] },
+        files: ['content/loader.js'],
+      });
+      if (loaded?.result && (await toggle())?.ok) return;
+    } catch {
+      // Chrome 商店、受限站点和正在跳转的网页可能不允许注入。
+    }
   }
-  // Chrome 内部页、未刷新旧网页等无法使用内容脚本，仍然只开小窗。
-  const [existing] = await chrome.tabs.query({ url: FLOATING_URL, windowType: 'popup' });
-  if (existing?.id) {
-    if (existing.id === current?.id) await chrome.tabs.remove(existing.id);
-    else await chrome.windows.update(existing.windowId, { focused: true });
-    return;
-  }
-  await chrome.windows.create({ type: 'popup', url: FLOATING_URL, width: 860, height: 490 });
+  throw new Error('无法打开页内浮窗，请检查扩展的网站访问权限或刷新页面');
 }
 
 chrome.commands.onCommand.addListener((command, tab) => {
