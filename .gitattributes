@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.png binary
+*.gz binary
+extension/vendor/tesseract/** -text linguist-vendored
+tests/fixtures/** -text

@@ -1,0 +1,25 @@
+{
+  "name": "litetrans",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "轻译 LiteTrans —— 个人定制翻译扩展（划词查词 / 段落翻译 / 整页翻译 / 截图翻译）",
+  "scripts": {
+    "test": "node --test tests/",
+    "typecheck": "tsc -p jsconfig.json",
+    "smoke": "node tools/smoke.mjs",
+    "vendor:ocr": "node tools/vendor-tesseract.mjs",
+    "bench": "node tools/bench-page.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.0",
+    "linkedom": "^0.18.15",
+    "playwright-core": "^1.66.1",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@tesseract.js-data/chi_sim": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0"
+  }
+}

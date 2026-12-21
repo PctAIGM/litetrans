@@ -1,0 +1,15 @@
+node_modules/
+tools/.profile/
+tools/shots/
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+*.crx
+.idea/
+.vscode/
+Thumbs.db
+*.log
+.DS_Store

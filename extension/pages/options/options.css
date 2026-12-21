@@ -1,0 +1,249 @@
+.wrap {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 20px 20px 60px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.top h1 {
+  font-size: 18px;
+  margin: 0;
+  flex: 1;
+}
+
+/* 左边是菜单，右边是当前选中的那一段设置（一次只显示一段，不用整页滚动）；窗口太窄时菜单收到顶部横排 */
+.layout {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+
+.section {
+  margin-bottom: 22px;
+}
+
+.section[hidden] {
+  display: none;
+}
+
+.section-title {
+  font-size: 15px;
+  margin: 0 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--primary);
+  line-height: 1.3;
+}
+
+.section > .card {
+  display: grid;
+  gap: 12px;
+}
+
+.side {
+  position: sticky;
+  top: 16px;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+.menu a {
+  display: block;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  text-decoration: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.menu a:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.menu a.active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+@media (max-width: 760px) {
+  .layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .side {
+    position: static;
+  }
+
+  .menu {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+}
+
+.grid2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+/* ---------- 词典来源 ---------- */
+
+.dict-list {
+  display: grid;
+  gap: 4px;
+}
+
+.dict-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+
+.dict-row.off .dict-name {
+  color: var(--text-faint);
+}
+
+.dict-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.dict-name .faint {
+  font-size: 11px;
+}
+
+.dict-tools {
+  flex: none;
+}
+
+.dict-tools .btn {
+  padding: 2px 8px;
+}
+
+.dict-tools a {
+  text-decoration: none;
+}
+
+/* ---------- AI 档案 ---------- */
+
+.profile {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  background: var(--bg);
+}
+
+.profile + .profile {
+  margin-top: 10px;
+}
+
+.profile .head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.profile .head input {
+  font-weight: 600;
+  flex: 1;
+  min-width: 160px;
+}
+
+.profile .grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.profile .grid .full {
+  grid-column: 1 / -1;
+}
+
+.profile .result {
+  min-height: 18px;
+  font-size: 12px;
+}
+
+.result.ok {
+  color: var(--success);
+}
+
+.result.err {
+  color: var(--danger);
+}
+
+.hint-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+kbd {
+  font-family: var(--mono);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0 5px;
+  font-size: 12px;
+}
+
+.checks {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcuts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
+  align-items: center;
+}
+
+@media (max-width: 560px) {
+  .profile .grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 卡片是网格布局，直接放进去的按钮会被拉成整行 */
+.section > .card > .btn {
+  justify-self: start;
+}
