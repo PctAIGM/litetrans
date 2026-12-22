@@ -4,6 +4,7 @@ import {
   chunkText,
   cleanHtmlText,
   decodeEntities,
+  dictionaryTerm,
   hardSplit,
   isSingleWord,
   separatorAfter,
@@ -24,6 +25,18 @@ test('清洗词典里的富文本', () => {
 test('词性拆分', () => {
   assert.deepEqual(splitPosMeanings('int. 喂，你好；哈喽'), { pos: 'int.', meanings: ['喂，你好', '哈喽'] });
   assert.deepEqual(splitPosMeanings('招唿；问候'), { pos: '', meanings: ['招唿', '问候'] });
+});
+
+test('划词时清理外围标点，保留词内符号及短语边界', () => {
+  for (const term of ['“Hello,”', '（hello）', 'Hello!', 'hel\u00adlo', '「hello」']) {
+    assert.equal(isSingleWord(term), true);
+    assert.equal(dictionaryTerm(term), 'hello');
+  }
+  assert.equal(dictionaryTerm('‘Don’t’'), "don't");
+  assert.equal(dictionaryTerm('well‑known'), 'well-known');
+  assert.equal(dictionaryTerm('C++'), 'c++');
+  assert.equal(isSingleWord('“hello world!”'), false);
+  assert.equal(isSingleWord('...'), false);
 });
 
 test('单个单词的判定', () => {

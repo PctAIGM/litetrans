@@ -59,9 +59,16 @@ export function splitPosMeanings(text) {
 /** 中日韩文字：词典都是英文词典，中文直接走翻译。 */
 const CJK_RE = /[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
 
+/** 去掉划词带入的外围标点和不可见断字符，保留词内撇号、连字符及 C++ 等名称。 */
+export function dictionaryTerm(text) {
+  return String(text ?? '').replace(/[\u00ad\u200b\ufeff]/g, '')
+    .replace(/^[\s"'“”‘’「『《（({\[]+|[\s"'“”‘’」』》）)}\].,!?;:，。！？；：…]+$/gu, '')
+    .replace(/’/g, "'").replace(/[‐‑]/g, '-').toLowerCase();
+}
+
 /** 选中内容是否是单个英文单词（允许连字符、撇号）；中文等表意文字一律算句子，走翻译。 */
 export function isSingleWord(text) {
-  const t = String(text ?? '').trim();
+  const t = dictionaryTerm(text);
   return t.length > 0 && t.length <= 40 && !CJK_RE.test(t) && /^[\p{L}][\p{L}'’\-]*$/u.test(t);
 }
 

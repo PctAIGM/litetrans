@@ -3,6 +3,7 @@
  * 所有框架（包括 iframe）都会加载；翻译面板、截图相关只由顶层框架处理。
  */
 
+import { isSingleWord } from '../shared/text.js';
 import { getSettings, onSettingsChange, siteInList } from '../shared/settings.js';
 import { MSG, fail, isTrustedSender, ok, send } from '../shared/messages.js';
 import { initSelection } from './selection.js';
@@ -79,15 +80,16 @@ document.addEventListener('contextmenu', (event) => {
 
 // ---------- 消息 ----------
 
-function showPopup(text) {
+function showPopup(text, action) {
+  selection.hide();
   const selected = readSelection();
   if (selected && (!text || selected.text === text)) {
-    card.show({ text: selected.text, rect: selected.rect });
+    card.show({ text: selected.text, rect: selected.rect, action });
     return true;
   }
   if (text && isTop) {
     // 右键菜单 / 快捷键指定的文字，但选区已经没了（比如在输入框里）：停靠在右上角
-    card.show({ text, rect: { left: window.innerWidth - 380, top: 8, right: window.innerWidth - 20, bottom: 48, width: 360, height: 40 } });
+    card.show({ text, action, rect: { left: window.innerWidth - 380, top: 8, right: window.innerWidth - 20, bottom: 48, width: 360, height: 40 } });
     return true;
   }
   return false;
@@ -120,19 +122,31 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false;
     case MSG.POPUP_SHOW: {
       // 所有框架都尝试显示（选区可能在 iframe 里），只有顶层框架回应
-      const shown = showPopup(payload.text);
+      const shown = showPopup(payload.text, payload.action);
       if (isTop) sendResponse(ok({ shown }));
       return false;
     }
     case MSG.WORKBENCH_TOGGLE: {
       if (!isTop) return false;
-      const selected = payload.lookup ? readSelection() : null;
-      if (selected && selected.text.length <= settings.selection.maxChars) {
-        card.show({ text: selected.text, rect: selected.rect });
-      } else if (selected) {
-        workbench.open({ text: selected.text });
+      // 先判断关闭，避免把面板中的文字或仍保留的网页选区再次提交。
+      if (workbench.isOpen()) {
+        workbench.hide();
       } else {
-        workbench.toggle();
+        const frame = document.activeElement;
+        if (frame instanceof HTMLIFrameElement && payload.frameText === undefined) {
+          sendResponse(ok({ needsFrameSelection: true }));
+          return false;
+        }
+        const selected = frame instanceof HTMLIFrameElement
+          ? { text: payload.frameText, rect: frame.getBoundingClientRect() }
+          : readSelection({ preserveLines: true });
+        selection.hide();
+        card.hide();
+        if (payload.lookup && selected?.text && isSingleWord(selected.text)) {
+          card.show({ text: selected.text, rect: selected.rect, action: 'lookup' });
+        } else {
+          workbench.open({ text: selected?.text });
+        }
       }
       sendResponse(ok({ open: workbench.isOpen() }));
       return false;
@@ -167,7 +181,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     case MSG.SELECTION_GET: {
       // 弹窗打开时取页面上的选区；选区可能在 iframe 里，所以只有带着选区的框架回应
-      const selected = readSelection();
+      if (payload.focusedFrame && (isTop || !document.hasFocus() || document.activeElement instanceof HTMLIFrameElement)) return false;
+      const selected = readSelection({ preserveLines: payload.focusedFrame });
       if (selected) sendResponse(ok({ text: selected.text }));
       return false;
     }

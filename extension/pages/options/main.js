@@ -346,7 +346,7 @@ app.appendChild(
       'div',
       { class: 'card' },
       h('p', { class: 'muted', style: { margin: 0 } }, '点击扩展图标即可查词；这里设的是“在网页里选中文字就查”的划词方式。'),
-      field('划词查词', select(TRIGGER_LABELS, settings.selection.trigger, (value) => save({ selection: { trigger: value } })), '默认关闭，不影响网页浏览。关闭时用快速查词窗口、右键菜单“查词 / 翻译”或快捷键查词'),
+      field('划词查词', select(TRIGGER_LABELS, settings.selection.trigger, (value) => save({ selection: { trigger: value } })), '默认关闭，不影响网页浏览。关闭时用快速查词窗口、右键菜单“查词”或快捷键查词'),
       field(
         '停用划词的网站',
         h('textarea', {
@@ -591,7 +591,7 @@ app.appendChild(
     h(
       'div',
       { class: 'card' },
-      h('p', { class: 'muted', style: { margin: 0 } }, '默认不占用任何快捷键，免得和其他扩展冲突。请绑定「打开 / 关闭翻译面板」，按一下弹出，再按一下收起。「激活此扩展程序」等同于点击扩展图标，会弹出查词框。'),
+      h('p', { class: 'muted', style: { margin: 0 } }, '默认不占用任何快捷键，免得和其他扩展冲突。「打开 / 关闭翻译面板」直接翻译选区，单词也会翻译。「查词 / 翻译选中内容」选中英文单词时查词，其他选区直接进入翻译面板。无选区时保留上次内容，面板打开时再按一次收起。'),
       shortcutList,
       h(
         'button',

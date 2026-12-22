@@ -7,7 +7,7 @@ import { BUILTIN_ENGINE, getSettings, onSettingsChange } from '../../shared/sett
 import { createLookupCache, dictionaryLabel, lookupWordCached } from '../../shared/dict/index.js';
 import { ENTRY_CSS, renderEntry, renderHead } from '../../shared/dict/render.js';
 import { proxyFetchText } from '../../shared/fetch.js';
-import { isSingleWord } from '../../shared/text.js';
+import { dictionaryTerm, isSingleWord } from '../../shared/text.js';
 import { languageLabel } from '../../shared/languages.js';
 import { BuiltinError, createTranslator, isBuiltinSupported } from '../../shared/translate.js';
 import { MSG, isTranslatableUrl, send, sendToTab } from '../../shared/messages.js';
@@ -148,7 +148,7 @@ async function search(raw, { forceTranslate = false, engineId = '' } = {}) {
   result.replaceChildren();
   if (!text) return;
   searched = true;
-  if (isSingleWord(text) && !forceTranslate && !engineId) await lookup(text.toLowerCase(), my);
+  if (isSingleWord(text) && !forceTranslate && !engineId) await lookup(dictionaryTerm(text), my);
   else await translate(text, my, engineId);
 }
 

@@ -97,6 +97,7 @@ const aiRequests = [];
 /** @type {Array<{ text: string, to: string, from: string }>} */
 const bingCalls = [];
 let slowPageResponse;
+let slowPanelResponse;
 /** 必应翻译页面的样本（取调用参数用） */
 let bingTranslatorPage = '';
 /** 收到过的有道请求（用来验证查词缓存：查过的词不再请求） */
@@ -252,6 +253,7 @@ try {
     const to = form.get('to') || '';
     bingCalls.push({ text, to, from: form.get('fromLang') || '' });
     if (text.includes('Slow original paragraph')) await slowPageResponse;
+    if (text === 'Hello from the panel') await slowPanelResponse;
     await sleep(30);
     await route.fulfill({
       status: 200,
@@ -322,6 +324,10 @@ try {
     return again.page.active && !again.page.translating && again.page.done === state.page.done && again.page.total === state.page.done;
   };
   const waitPageDone = (minDone = 1) => until('整页翻译完成', async () => ((await snapshot()).page.done >= minDone && settled()) || false, 30000);
+  const waitResult = (page, expected) => until('译文框显示结果', async () => {
+    const value = await page.locator('.wb-result').inputValue({ timeout: 5000 });
+    return typeof expected === 'string' ? value === expected : expected.test(value);
+  }, 30000);
   const domOf = (page, fields) =>
     page.evaluate((names) => Object.fromEntries(names.map((name) => [name, document.getElementById(name)?.textContent ?? null])), fields);
   /** 选中某个元素的文字并模拟松开鼠标。 */
@@ -357,6 +363,7 @@ try {
     assert(ours.length === 4, `快捷键数量不对：${commands.map((c) => c.name).join(', ')}`);
     assert(ours.every((c) => !c.shortcut), `默认不该占用任何快捷键：${JSON.stringify(ours.map((c) => [c.name, c.shortcut]))}`);
     await w.evaluate(() => chrome.contextMenus.update('lt-lookup', {}));
+    await w.evaluate(() => chrome.contextMenus.update('lt-translate', {}));
     await w.evaluate(() => chrome.contextMenus.update('lt-image', {}));
   });
 
@@ -554,6 +561,30 @@ try {
     await article.screenshot({ path: path.join(shotsDir, 'word-card.png') });
     await article.keyboard.press('Escape');
     await until('Esc 关闭卡片', async () => (await snapshot()).card.open === false, 3000);
+  });
+
+  await step('右键可独立查词或快速翻译，查词未命中也不自动翻译', async () => {
+    const worker = await sw();
+    const menu = (menuItemId, selectionText) => worker.evaluate(({ id, menuItemId, selectionText }) =>
+      chrome.contextMenus.onClicked.dispatch({ menuItemId, selectionText }, { id }), { id: tabId, menuItemId, selectionText });
+    const before = bingCalls.length;
+    const aiBefore = aiRequests.length;
+    const pages = context.pages().length;
+    await menu('lt-lookup', '“Hello,”');
+    await until('带标点的词命中词典', async () => (await snapshot()).card.text.includes('有道词典'), 5000);
+    await menu('lt-lookup', 'zzzz unknown');
+    await until('短语只查词典', async () => {
+      const { card } = await snapshot();
+      return card.mode === 'word' && card.text.includes('没有找到');
+    }, 10000);
+    assert(bingCalls.length === before && aiRequests.length === aiBefore, '查词不应该调用翻译');
+    assert(context.pages().length === pages && !(await snapshot()).workbench.open, '查词不应打开面板');
+    await menu('lt-translate', 'hello');
+    await until('主动要求快速翻译时单词也显示译文', async () => {
+      const { card } = await snapshot();
+      return card.mode === 'text' && card.text.includes('[译] hello');
+    }, 5000);
+    await article.keyboard.press('Escape');
   });
 
   await step('划词翻译：选区是句子时走快速翻译卡片（默认在线引擎，自动判断方向）', async () => {
@@ -772,7 +803,7 @@ try {
     const next = context.waitForEvent('page', { timeout: 10000 });
     await invoke(srcUrl);
     const panel = await next;
-    await panel.locator('.wb-result', { hasText: /译：.*original image/i }).waitFor({ timeout: 30000 });
+    await waitResult(panel, /译：.*original image/i);
     assert(await panel.locator('.wb-shot img').evaluate(img => img.naturalWidth) === 820, '应读取原图尺寸');
     assert(!(await snapshot()).overlayOpen, '图片翻译不应触发框选');
     assert(await panel.locator('button', { hasText: '重新框选' }).isHidden(), '图片无需重新框选');
@@ -780,7 +811,7 @@ try {
     const remote = 'https://image.example.test/original.png';
     await context.route(remote, route => route.fulfill({ contentType: 'image/png', body: Buffer.from(png.split(',')[1], 'base64') }));
     await invoke(remote);
-    await panel.locator('.wb-result', { hasText: /译：.*another website/i }).waitFor({ timeout: 10000 });
+    await waitResult(panel, /译：.*another website/i);
     assert(context.pages().filter(p => p.url().includes('/pages/workbench/')).length === 1, '第二次图片翻译应复用独立页');
     await panel.close();
     await article.evaluate(() => {
@@ -857,7 +888,7 @@ try {
     await until('识别方式保存为本地', async () => (await storedSettings()).ocr?.engine === 'local', 3000);
   });
 
-  await step('翻译面板：页面里弹出、AI 流式翻译后不再有停止按钮、换引擎后“重新翻译”、中英两个方向自动判断、Esc / 快捷键开关', async () => {
+  await step('翻译面板：页面里弹出、AI 流式翻译后不再有停止按钮、换引擎自动重译并标明来源、中英两个方向自动判断、Esc / 快捷键开关', async () => {
     await article.bringToFront();
     await panelAction({ action: 'remove-shot' });
     // 截图那一步留下的面板还开着：先关掉，从干净状态开始
@@ -883,12 +914,37 @@ try {
     // AI 引擎自己不报告原文语种，没有 Chrome 语种识别（这里是无头环境）时只写目标语言
     assert(panel.lang === '→ 简体中文', `方向提示不对：${panel.lang}`);
 
-    // 换成在线引擎：原文没变，按钮仍是“重新翻译”，点一下用新引擎重翻
-    panel = await panelAction({ select: 'engine', value: 'bing' });
-    assert(panel.workbench.engine === 'bing' && panel.workbench.translateLabel === '重新翻译', `换引擎后的状态不对：${JSON.stringify(panel.workbench)}`);
-    panel = await panelAction({ action: 'retranslate' });
-    assert(panel.workbench.result === '[译] Hello from the panel' && panel.workbench.busy === false && panel.workbench.stopHidden === true, `重新翻译的结果不对：${JSON.stringify(panel.workbench)}`);
-    assert(panel.workbench.lang.includes('English → 简体中文'), `方向提示不对：${panel.workbench.lang}`);
+    const model = 'AI · 测试模型（mock-model）';
+    assert(panel.origin === model && panel.status === '已完成 · ' + model, 'AI 译文应显示实际档案和模型名');
+    // 扣住必应响应，在它返回前切回 AI，不点击重新翻译。
+    let release;
+    slowPanelResponse = new Promise(resolve => { release = resolve; });
+    const bingBefore = bingCalls.length;
+    const aiBefore = aiRequests.length;
+    try {
+      panel = (await panelAction({ select: 'engine', value: 'bing' })).workbench;
+      assert(panel.busy && !panel.result && panel.status === '翻译中 · 必应在线翻译', '切换后应清空旧译文并显示必应进度');
+      await until('必应已收到重译请求', async () => bingCalls.length > bingBefore, 5000);
+      panel = (await panelAction({ select: 'engine', value: profileId })).workbench;
+      assert(panel.busy && panel.status === '翻译中 · ' + model && panel.origin === model, 'AI 进度应含模型名');
+      await until('切换到 AI 后自动重译完成', async () => {
+        const p = (await snapshot()).workbench;
+        return !p.busy && p.result === '译：Hello from the panel' && p.status === '已完成 · ' + model;
+      }, 5000);
+    } finally {
+      release();
+      slowPanelResponse = undefined;
+    }
+    await sleep(200);
+    panel = (await snapshot()).workbench;
+    assert(panel.origin === model && panel.resultShown === '译：Hello from the panel' && panel.stopHidden, '迟到的必应结果不能覆盖 AI');
+    assert(aiRequests.length === aiBefore + 1, '选择一次 AI 只能调用一次模型');
+    await article.screenshot({ path: path.join(shotsDir, 'workbench-ai.png') });
+    await panelAction({ select: 'engine', value: 'bing' });
+    await until('切回必应自动重译', async () => {
+      const p = (await snapshot()).workbench;
+      return !p.busy && p.result === '[译] Hello from the panel' && p.origin === '必应在线翻译' && p.lang.includes('English → 简体中文');
+    }, 5000);
     // 改了原文就变回“翻译”
     await article.keyboard.press('Control+A');
     await article.keyboard.type('你好，世界');
@@ -919,11 +975,59 @@ try {
     const viaOpen = await optionsPage.evaluate((id) => chrome.runtime.sendMessage({ type: 'workbench:open', text: 'Hello from the card', sourceTabId: id }), tabId);
     assert(viaOpen?.ok && viaOpen.data?.where === 'tab', '卡片应打开独立标签页');
     const cardPage = await cardPagePromise;
-    await cardPage.locator('.wb-result', { hasText: '[译] Hello from the card' }).waitFor();
+    await waitResult(cardPage, '[译] Hello from the card');
     await cardPage.close();
     await article.bringToFront();
     await toTab('workbench:toggle');
     await until('面板关闭', async () => (await snapshot()).workbench.open === false, 3000);
+  });
+
+  await step('长文阅读：译文全选、浮窗缩放记忆、新标签页保留结果与同步滚动', async () => {
+    await article.bringToFront();
+    await article.evaluate(() => window.getSelection().removeAllRanges());
+    await toTab('workbench:toggle');
+    const host = article.locator('[data-lt]:visible').filter({ visible: true });
+    const box = async () => (await host.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()).sort((a,b) => b.width-a.width)))[0];
+    const original = await box();
+    await article.mouse.move(original.right - 6, original.bottom - 6);
+    await article.mouse.down();
+    await article.mouse.move(original.right + 84, original.bottom + 64, { steps: 8 });
+    await article.mouse.up();
+    const resized = await box();
+    assert(resized.width === original.width + 90 && resized.height === original.height + 70, '拖动未生效 ' + JSON.stringify(resized));
+    await toTab('workbench:toggle');
+    await toTab('workbench:toggle');
+    assert((await box()).width === resized.width && (await box()).height === resized.height, '重新打开后应保留大小');
+    const source = Array.from({length: 60}, (_, i) => 'Line ' + i).join('\n');
+    await article.keyboard.press('Control+A');
+    await article.keyboard.insertText(source);
+    await article.keyboard.press('Control+Enter');
+    await until('长文翻译成功', async () => (await snapshot()).workbench.result === '[译] ' + source, 6000);
+    await article.mouse.click(resized.right - 100, resized.top + 170);
+    await article.keyboard.press('Control+A');
+    const state = (await snapshot()).workbench;
+    assert(state.selectedResult === state.result.length, 'Ctrl+A 应只选中全部译文');
+    const calls = bingCalls.length + aiRequests.length;
+    await article.screenshot({ path: path.join(shotsDir, 'resized.png') });
+    const next = context.waitForEvent('page', { timeout: 5000 });
+    await article.mouse.click(resized.right - 104, resized.top + 19);
+    const view = await next;
+    await waitResult(view, state.result);
+    const input = view.locator('.wb-source');
+    const output = view.locator('.wb-result');
+    assert((await input.inputValue()) === source && (await view.locator('.wb-origin').textContent()) === state.origin, '新页需保留原文和引擎');
+    assert(!(await snapshot()).workbench.open, '切换后原浮窗应关闭');
+    await output.press('Control+A');
+    assert(await output.evaluate(el => el.selectionEnd - el.selectionStart === el.value.length), '独立页译文应能全选');
+    await input.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) / 2; });
+    await until('两栏同步滚动', () => output.evaluate(el => Math.abs(el.scrollTop / (el.scrollHeight-el.clientHeight) - .5) < .02), 3000);
+    await view.locator('.wb-sync input').uncheck();
+    await input.evaluate(el => { el.scrollTop = 0; });
+    await sleep(100);
+    assert(await output.evaluate(el => el.scrollTop > 0), '关闭同步后可独立滚动');
+    assert(bingCalls.length + aiRequests.length === calls, '切页不能重新请求翻译');
+    await view.close();
+    await article.bringToFront();
   });
 
   await step('弹窗：输入框 + 翻译面板 / 设置入口；单词查多家词典（折叠对比），句子用在线引擎给译文；面板在独立页打开', async () => {
@@ -1003,13 +1107,20 @@ try {
     await fallbackPage.waitForLoadState();
     assert(fallbackPage.url().includes('/pages/workbench/'), `打开的不是翻译面板：${fallbackPage.url()}`);
     // 标签页版是 open Shadow DOM，可以直接操作
-    const source = fallbackPage.locator('.wb textarea');
+    const source = fallbackPage.locator('.wb-source');
     await until('带上了弹窗里的文字', async () => (await source.inputValue()) === 'Hello from the fallback', 10000);
-    await until('自动翻译完成', async () => (await fallbackPage.locator('.wb-result').textContent()) === '[译] Hello from the fallback', 15000);
+    await until('自动翻译完成', async () => (await fallbackPage.locator('.wb-result').inputValue()) === '[译] Hello from the fallback', 15000);
     assert(await fallbackPage.locator('.wb button', { hasText: '停止' }).isHidden(), '翻译结束后不该再显示停止按钮');
     assert((await fallbackPage.locator('.wb button', { hasText: '重新翻译' }).count()) === 1, '翻译过一次后应当有“重新翻译”按钮');
     assert((await fallbackPage.locator('.wb button[aria-label="关闭"]').count()) === 0, '标签页版不该有关闭按钮');
     await fallbackPage.screenshot({ path: path.join(shotsDir, 'workbench-tab.png') });
+    const engine = fallbackPage.getByLabel('翻译引擎');
+    await engine.selectOption(profileId);
+    await waitResult(fallbackPage, '译：Hello from the fallback');
+    await fallbackPage.locator('.wb-status', { hasText: '已完成 · AI · 测试模型（mock-model）' }).waitFor({ timeout: 5000 });
+    assert(await fallbackPage.locator('.wb-origin').textContent() === 'AI · 测试模型（mock-model）', '独立页应显示实际模型');
+    await engine.selectOption('bing');
+    await waitResult(fallbackPage, '[译] Hello from the fallback');
     await fallbackPage.close();
     await popup.close();
   });
@@ -1044,11 +1155,65 @@ try {
     const next = context.waitForEvent('page', { timeout: 5000 });
     await clickPanel();
     const panel = await next;
-    await panel.locator('.wb-result', { hasText: '[译] hello' }).waitFor({ timeout: 5000 });
+    await waitResult(panel, '[译] hello');
     assert(panel.url().endsWith('/pages/workbench/index.html'), '面板按钮应进入独立页');
     assert(!(await snapshot()).workbench.open, '图标不应同时打开浮窗');
     const count = context.pages().length;
     await article.bringToFront();
+    await article.evaluate(() => window.getSelection().removeAllRanges());
+    const translateSelection = async (name, text) => {
+      const before = bingCalls.length;
+      await command(name, tabId);
+      await until('选区直接进入页内面板并翻译', async () => {
+        const { workbench, card } = await snapshot();
+        return workbench.open && !card.open && workbench.source === text && workbench.result === '[译] ' + text;
+      }, 5000);
+      await command(name, tabId);
+      await until('关闭面板不重复提交', async () => !(await snapshot()).workbench.open, 3000);
+      assert(bingCalls.length === before + 1, '每次打开只应翻译一次');
+      assert(context.pages().length === count, '选区翻译不应新增窗口或页面');
+    };
+    await select(article, 'word');
+    const beforeWord = bingCalls.length;
+    await command('lookup-selection', tabId);
+    await until('查词快捷键选单词显示词典', async () => {
+      const { card, workbench } = await snapshot();
+      return card.mode === 'word' && card.text.includes('有道词典') && !workbench.open;
+    }, 5000);
+    assert(bingCalls.length === beforeWord, '查词快捷键不应翻译单词');
+    await select(article, 'word');
+    await translateSelection('open-workbench', 'hello');
+    for (const name of ['lookup-selection', 'open-workbench']) {
+      await select(article, 'p1');
+      await translateSelection(name, 'Hello wonderful world, this is the first paragraph.');
+    }
+    await article.evaluate(() => {
+      const field = document.createElement('textarea');
+      field.id = 'shortcut-test';
+      field.value = 'Only selected words here';
+      document.body.append(field);
+      field.focus();
+      field.setSelectionRange(5, 19);
+    });
+    await translateSelection('lookup-selection', 'selected words');
+    await article.evaluate(() => document.getElementById('shortcut-test').remove());
+    await article.evaluate(src => {
+      const frame = document.createElement('iframe');
+      frame.src = src;
+      frame.id = 'shortcut-frame';
+      document.body.append(frame);
+    }, base + '/article?shortcut-frame');
+    const frame = article.frameLocator('#shortcut-frame');
+    await frame.locator('[data-lt]').first().waitFor({ state: 'attached', timeout: 5000 });
+    await frame.locator('#p1').evaluate(node => {
+      const field = document.createElement('textarea');
+      field.value = 'First line\nSecond line';
+      node.append(field);
+      field.focus();
+      field.select();
+    });
+    await translateSelection('open-workbench', 'First line\nSecond line');
+    await article.evaluate(() => document.getElementById('shortcut-frame').remove());
     await article.evaluate(() => window.getSelection().removeAllRanges());
     for (const [name, id] of [['open-workbench', tabId], ['open-workbench', undefined], ['lookup-selection', tabId]]) {
       await command(name, id);

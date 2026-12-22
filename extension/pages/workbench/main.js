@@ -21,7 +21,7 @@ shadow.appendChild(
 :host {
   display: block;
   box-sizing: border-box;
-  width: min(1100px, 100%);
+  width: min(1480px, calc(100% - 32px));
   height: calc(100vh - 32px);
   margin: 16px auto;
   border-radius: 12px;
@@ -77,9 +77,17 @@ async function loadDraft(draft) {
   panel.open({ text: draft.text, image: draft.image, sourceTab: draft.sourceTab });
 }
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[DRAFT_KEY]?.newValue) loadDraft(changes[DRAFT_KEY].newValue);
-});
-const stored = await chrome.storage.local.get(DRAFT_KEY);
-if (stored[DRAFT_KEY]) loadDraft(stored[DRAFT_KEY]);
-else panel.open({});
+const viewId = new URLSearchParams(location.search).get('view');
+if (viewId) {
+  const key = 'workbench:view:' + viewId;
+  const snapshot = (await chrome.storage.session.get(key))[key];
+  await chrome.storage.session.remove(key);
+  panel.open({ snapshot });
+} else {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[DRAFT_KEY]?.newValue) loadDraft(changes[DRAFT_KEY].newValue);
+  });
+  const stored = await chrome.storage.local.get(DRAFT_KEY);
+  if (stored[DRAFT_KEY]) loadDraft(stored[DRAFT_KEY]);
+  else panel.open({});
+}

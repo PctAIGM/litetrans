@@ -16,7 +16,7 @@ import { chunkText, separatorAfter } from '../shared/text.js';
 import { openWorkbenchTab } from './workbench.js';
 import { translateImage } from './image.js';
 
-const MENU = { quick: 'lt-quick', lookup: 'lt-lookup', workbench: 'lt-workbench', page: 'lt-page', image: 'lt-image', screenshot: 'lt-screenshot' };
+const MENU = { quick: 'lt-quick', lookup: 'lt-lookup', translate: 'lt-translate', workbench: 'lt-workbench', page: 'lt-page', image: 'lt-image', screenshot: 'lt-screenshot' };
 /** 必应网页翻译单次输入有长度上限，长文本按这个长度分块 */
 const BING_CHUNK_CHARS = 800;
 /** 必应翻译器：会话参数在内部缓存，整个后台共用一个 */
@@ -31,7 +31,8 @@ const COOLDOWN_MS = 5 * 60 * 1000;
 function ensureMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: MENU.quick, title: '快速查词', contexts: ['action'] });
-    chrome.contextMenus.create({ id: MENU.lookup, title: '查词 / 翻译选中文本', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU.lookup, title: '查词', contexts: ['selection'] });
+    chrome.contextMenus.create({ id: MENU.translate, title: '快速翻译', contexts: ['selection'] });
     chrome.contextMenus.create({ id: MENU.workbench, title: '用翻译面板翻译', contexts: ['selection'] });
     chrome.contextMenus.create({ id: MENU.page, title: '翻译 / 还原整页', contexts: ['page', 'selection'] });
     chrome.contextMenus.create({ id: MENU.image, title: '翻译图片', contexts: ['image'] });
@@ -47,9 +48,13 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
         .catch((err) => notify(err.message));
       break;
     case MENU.lookup:
-      if (!tab?.id) return;
-      sendToTab(tab.id, MSG.POPUP_SHOW, { text: selection }).catch(() => openWorkbenchTab({ text: selection, sourceTabId: tab.id }));
+    case MENU.translate: {
+      if (!tab?.id || !selection) return;
+      const action = info.menuItemId === MENU.lookup ? 'lookup' : 'translate';
+      if (action === 'lookup' && selection.length > 100) return notify('查词请选中单词或短语，长文本请使用快速翻译');
+      sendPageAction(tab, MSG.POPUP_SHOW, { text: selection, action }).catch((err) => notify(err.message));
       break;
+    }
     case MENU.workbench:
       openWorkbenchTab({ text: selection, sourceTabId: tab?.id ?? null });
       break;
@@ -72,25 +77,31 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 // 安装或重载扩展前已打开的标签页可能没有消息接收端。只在缺少接收端时补载，
 // 避免已处理的 toggle 因回包丢失被再次执行。
-async function togglePanel(tab, lookup) {
+async function sendPageAction(tab, type, payload) {
   const current = tab?.id ? tab : await activeTab();
   if (!current?.id) throw new Error('找不到当前标签页');
-  const toggle = () => sendToTab(current.id, MSG.WORKBENCH_TOGGLE, { lookup });
+  const dispatch = async () => {
+    const response = await sendToTab(current.id, type, payload);
+    if (!response?.data?.needsFrameSelection) return response;
+    // 焦点在 iframe 时由对应框架读取选区，面板仍挂在顶层网页。
+    const frame = await sendToTab(current.id, MSG.SELECTION_GET, { focusedFrame: true }, { frameId: null }).catch(() => null);
+    return sendToTab(current.id, type, { ...payload, frameText: frame?.data?.text || '' });
+  };
   try {
-    if ((await toggle())?.ok) return;
+    if ((await dispatch())?.ok) return;
   } catch (err) {
     if (!err.message?.includes('Receiving end does not exist')) {
-      throw new Error('网页未响应，请稍后再按快捷键');
+      throw new Error('网页未响应，请稍后重试');
     }
     if (current.url && !isTranslatableUrl(current.url)) {
-      throw new Error('此页面不支持页内浮窗，请在普通网页使用快捷键');
+      throw new Error('此页面不支持页内浮窗，请在普通网页使用');
     }
     try {
       const [loaded] = await chrome.scripting.executeScript({
         target: { tabId: current.id, frameIds: [0] },
         files: ['content/loader.js'],
       });
-      if (loaded?.result && (await toggle())?.ok) return;
+      if (loaded?.result && (await dispatch())?.ok) return;
     } catch {
       // Chrome 商店、受限站点和正在跳转的网页可能不允许注入。
     }
@@ -100,7 +111,7 @@ async function togglePanel(tab, lookup) {
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command === 'open-workbench' || command === 'lookup-selection') {
-    togglePanel(tab, command === 'lookup-selection').catch((err) => notify(err.message));
+    sendPageAction(tab, MSG.WORKBENCH_TOGGLE, { lookup: command === 'lookup-selection' }).catch((err) => notify(err.message));
     return;
   }
   if (!tab?.id) return;

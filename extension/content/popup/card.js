@@ -7,7 +7,7 @@ import { createLookupCache, dictionaryLabel, lookupWordCached } from '../../shar
 import { ENTRY_CSS, renderEntry, renderHead } from '../../shared/dict/render.js';
 import { YOUDAO } from '../../shared/dict/youdao.js';
 import { proxyFetchText } from '../../shared/fetch.js';
-import { isSingleWord } from '../../shared/text.js';
+import { dictionaryTerm, isSingleWord } from '../../shared/text.js';
 import { languageLabel } from '../../shared/languages.js';
 import { BuiltinError, createTranslator, isBuiltinSupported } from '../../shared/translate.js';
 import { BUILTIN_ENGINE } from '../../shared/settings.js';
@@ -396,10 +396,10 @@ export function createCard({ getSettings, tts }) {
 
   // ---------- 打开 ----------
 
-  function show({ text: selected, rect }) {
+  function show({ text: selected, rect, action = 'auto' }) {
     hide();
     const settings = getSettings();
-    if (selected.length > settings.selection.maxChars) {
+    if (action !== 'lookup' && selected.length > settings.selection.maxChars) {
       send(MSG.WORKBENCH_OPEN, { text: selected }).catch(() => {});
       return;
     }
@@ -408,9 +408,9 @@ export function createCard({ getSettings, tts }) {
     text = selected;
     card.replaceChildren();
     position(rect);
-    if (isSingleWord(text)) {
+    if (action === 'lookup' || (action === 'auto' && isSingleWord(text))) {
       mode = 'word';
-      runWordLookup(text.toLowerCase());
+      runWordLookup(dictionaryTerm(text) || text);
     } else {
       openText(text, settings.quick.engine);
     }

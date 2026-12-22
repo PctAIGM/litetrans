@@ -2,19 +2,22 @@
  * 划词监听：选中文本后显示小按钮；设置里也可以改成“选中即弹出”“双击单词”“关闭”。
  */
 
+import { isSingleWord } from '../shared/text.js';
 import { siteInList } from '../shared/settings.js';
 import { createShadowHost, isOurUi, readSelection } from './ui.js';
 
 const SIZE = 30;
+const WIDTH = 48;
 
 const BUTTON_CSS = `
 :host { all: initial; }
 button {
   all: initial;
   box-sizing: border-box;
-  width: ${SIZE}px;
+  width: ${WIDTH}px;
   height: ${SIZE}px;
-  border-radius: 50%;
+  border-radius: 15px;
+  font: 600 13px/1.2 system-ui, sans-serif;
   border: 1px solid rgba(0, 0, 0, 0.08);
   background: #ffffff;
   box-shadow: 0 2px 10px rgba(20, 30, 60, 0.25);
@@ -26,17 +29,11 @@ button {
 }
 button:hover { transform: scale(1.08); background: #f2f4ff; }
 button:active { transform: scale(0.96); }
-svg { width: 18px; height: 18px; display: block; }
 @media (prefers-color-scheme: dark) {
   button { background: #2b3040; color: #8fa2ff; border-color: rgba(255, 255, 255, 0.1); }
   button:hover { background: #343b50; }
 }
 `;
-
-const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="M4 5h8M8 3v2M11 5c-1 4-4 7-7 8.5M5.5 8.5c1.5 3 4 5 6.5 6"/>
-  <path d="M13 21l4-9 4 9M14.2 18h5.6"/>
-</svg>`;
 
 /**
  * @param {{ getSettings: () => any, onTrigger: (params: { text: string, rect: DOMRect }) => void }} params
@@ -44,14 +41,11 @@ const ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-
 export function initSelection({ getSettings, onTrigger }) {
   const { host, shadow } = createShadowHost(
     'div',
-    { position: 'fixed', zIndex: '2147483646', width: `${SIZE}px`, height: `${SIZE}px`, display: 'none' },
+    { position: 'fixed', zIndex: '2147483646', width: `${WIDTH}px`, height: `${SIZE}px`, display: 'none' },
     BUTTON_CSS,
   );
-  shadow.innerHTML = ICON;
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = '查词 / 翻译';
-  button.appendChild(shadow.firstChild);
   shadow.appendChild(button);
   document.documentElement.appendChild(host);
 
@@ -64,6 +58,7 @@ export function initSelection({ getSettings, onTrigger }) {
   const enabled = () => mode() !== 'off' && !siteInList(getSettings().selection.disabledSites, location.href);
 
   function hide() {
+    clearTimeout(timer);
     host.style.display = 'none';
     current = null;
   }
@@ -86,7 +81,8 @@ export function initSelection({ getSettings, onTrigger }) {
       current = selection;
       if (mode() === 'auto') return fire();
       if (mode() === 'dblclick') return hide();
-      const left = Math.max(4, Math.min(selection.rect.right + 4, window.innerWidth - SIZE - 4));
+      button.textContent = isSingleWord(selection.text) ? '查词' : '翻译';
+      const left = Math.max(4, Math.min(selection.rect.right + 4, window.innerWidth - WIDTH - 4));
       const top = Math.max(4, Math.min(selection.rect.bottom + 4, window.innerHeight - SIZE - 4));
       Object.assign(host.style, { left: `${left}px`, top: `${top}px`, display: 'block' });
     }, delay);
@@ -102,7 +98,7 @@ export function initSelection({ getSettings, onTrigger }) {
   document.addEventListener(
     'mouseup',
     (event) => {
-      if (isOurUi(event.target)) return;
+      if (event.button !== 0 || isOurUi(event.target)) return;
       refresh(10);
     },
     true,

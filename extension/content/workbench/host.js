@@ -6,12 +6,22 @@ import { createShadowHost } from '../ui.js';
 import { PANEL_CSS, createWorkbenchPanel } from './panel.js';
 
 const POSITION_KEY = 'ui:panel';
+const SIZE_KEY = 'ui:panel-size';
+const RESIZE_CSS = `
+.lt-resize {
+  all: initial; position: absolute; right: 2px; bottom: 2px; width: 19px; height: 19px;
+  cursor: nwse-resize; touch-action: none; user-select: none;
+  background: repeating-linear-gradient(135deg, transparent 0 3px, #8591ab 3px 5px);
+  clip-path: polygon(100% 10%, 100% 100%, 10% 100%);
+}
+.lt-resize:hover { background-color: #4f6bf5; }
+`;
 
 /**
  * @param {{ getSettings: () => any, ocr: (image: string, options?: { signal?: AbortSignal }) => Promise<string>, speak: (text: string, lang: string) => unknown, stopSpeaking: () => void }} params
  */
 export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
-  const { host, shadow } = createShadowHost('div', { position: 'fixed', zIndex: '2147483646', display: 'none', boxSizing: 'border-box' }, PANEL_CSS);
+  const { host, shadow } = createShadowHost('div', { position: 'fixed', zIndex: '2147483646', display: 'none', boxSizing: 'border-box' }, PANEL_CSS + RESIZE_CSS);
   const panel = createWorkbenchPanel(shadow, { getSettings, ocr, speak, stopSpeaking, onClose: () => hide(), draggable: true });
   document.documentElement.appendChild(host);
 
@@ -23,15 +33,18 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
   /** @type {{ left: number, top: number } | null} */
   let savedPos = null;
 
-  chrome.storage.local.get(POSITION_KEY).then((data) => {
+  /** @type {{ width: number, height: number } | null} */
+  let preferred = null;
+  chrome.storage.local.get([POSITION_KEY, SIZE_KEY]).then((data) => {
+    if (data[SIZE_KEY]) preferred = /** @type {any} */ (data[SIZE_KEY]);
     if (data[POSITION_KEY]) savedPos = /** @type {any} */ (data[POSITION_KEY]);
   });
 
   /** 面板大小：随窗口大小，不超过窗口。 */
   function size() {
     return {
-      width: Math.max(1, Math.min(window.innerWidth - 24, 900, Math.max(760, Math.round(window.innerWidth * 0.65)))),
-      height: Math.max(1, Math.min(window.innerHeight - 24, 540, Math.max(360, Math.round(window.innerHeight * 0.52)))),
+      width: Math.max(1, Math.min(window.innerWidth - 16, preferred?.width ?? Math.min(900, Math.max(760, Math.round(window.innerWidth * 0.65))))),
+      height: Math.max(1, Math.min(window.innerHeight - 16, preferred?.height ?? Math.min(540, Math.max(360, Math.round(window.innerHeight * 0.52))))),
     };
   }
 
@@ -65,11 +78,6 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
     panel.open(draft);
   }
 
-  function toggle() {
-    if (openState) hide();
-    else open({});
-  }
-
   // ---------- 拖动（按住标题栏） ----------
 
   let drag = null;
@@ -95,6 +103,39 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
   };
   panel.head.addEventListener('pointerup', endDrag);
   panel.head.addEventListener('pointercancel', endDrag);
+  // 手柄独立于滚动内容，窄屏和截图模式下也始终位于右下角。
+  const grip = document.createElement('div');
+  grip.className = 'lt-resize';
+  grip.title = '拖动调整大小，双击恢复默认';
+  shadow.appendChild(grip);
+  let resizing = null;
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !pos) return;
+    event.preventDefault();
+    const { width, height } = host.getBoundingClientRect();
+    resizing = { ...pos, width, height, x: event.clientX, y: event.clientY };
+    grip.setPointerCapture(event.pointerId);
+  });
+  grip.addEventListener('pointermove', (event) => {
+    if (!resizing) return;
+    const { left, top, width, height, x, y } = resizing;
+    preferred = {
+      width: Math.min(window.innerWidth - left - 8, Math.max(450, width + event.clientX - x)),
+      height: Math.min(window.innerHeight - top - 8, Math.max(320, height + event.clientY - y)),
+    };
+    place({ left, top });
+  });
+  grip.addEventListener('lostpointercapture', () => {
+    if (!resizing) return;
+    resizing = null;
+    savedPos = pos;
+    chrome.storage.local.set({ [POSITION_KEY]: pos, [SIZE_KEY]: preferred }).catch(() => {});
+  });
+  grip.addEventListener('dblclick', () => {
+    preferred = savedPos = null;
+    chrome.storage.local.remove([POSITION_KEY, SIZE_KEY]).catch(() => {});
+    show();
+  });
   window.addEventListener('resize', () => {
     if (openState && !suspended) show();
   });
@@ -111,7 +152,6 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
   return {
     open,
     hide,
-    toggle,
     panel,
     isOpen: () => openState,
     /** 焦点是否在面板里（闭合 Shadow DOM 里获得焦点时，document.activeElement 就是宿主元素）。 */

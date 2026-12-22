@@ -19,6 +19,19 @@ async function tabInfo(tabId) {
  * 文本走 storage 而不是 URL，避免太长。
  */
 export async function openWorkbenchTab(draft = {}) {
+  // 从浮窗转到新标签页时单独传递快照，不覆盖已打开的翻译页，也不把正文放进 URL。
+  if (draft.snapshot) {
+    const id = crypto.randomUUID();
+    const key = 'workbench:view:' + id;
+    await chrome.storage.session.set({ [key]: draft.snapshot });
+    try {
+      const tab = await chrome.tabs.create({ url: WORKBENCH_URL + '?view=' + id });
+      return tab.id;
+    } catch (err) {
+      await chrome.storage.session.remove(key);
+      throw err;
+    }
+  }
   const data = {
     text: String(draft.text || ''),
     image: String(draft.image || ''),

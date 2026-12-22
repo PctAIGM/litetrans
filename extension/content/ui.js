@@ -57,10 +57,19 @@ export function isOurHost(el) {
 }
 
 /** 取当前选区和它的位置。 */
-export function readSelection() {
+export function readSelection({ preserveLines = false } = {}) {
+  const field = document.activeElement;
+  if (field instanceof HTMLInputElement && field.type === 'password') return null;
+  if (preserveLines && (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) {
+    const { selectionStart, selectionEnd } = field;
+    if (selectionStart == null || selectionEnd == null) return null;
+    const text = field.value.slice(selectionStart, selectionEnd).trim();
+    return text ? { text, rect: field.getBoundingClientRect(), selection: null } : null;
+  }
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
-  const text = selection.toString().replace(/\s+/g, ' ').trim();
+  const raw = selection.toString().trim();
+  const text = preserveLines ? raw : raw.replace(/\s+/g, ' ');
   if (!text) return null;
   const rect = selection.getRangeAt(0).getBoundingClientRect();
   return { text, rect, selection };
