@@ -13,7 +13,7 @@ import { BuiltinError, createTranslator, isBuiltinSupported } from '../../shared
 import { BUILTIN_ENGINE } from '../../shared/settings.js';
 import { MSG, send } from '../../shared/messages.js';
 import { copyText, h } from '../../pages/common/ui.js';
-import { addStyles, createShadowHost, placeNear } from '../ui.js';
+import { addStyles, ensureMounted, createShadowHost, placeNear } from '../ui.js';
 
 const CARD_CSS = `
 :host {
@@ -137,6 +137,7 @@ export function createCard({ getSettings, tts }) {
   };
 
   function position(anchor) {
+    ensureMounted(host);
     host.style.visibility = 'hidden';
     host.style.display = 'block';
     const { left, top } = placeNear(anchor, host.offsetWidth, host.offsetHeight);
@@ -431,7 +432,7 @@ export function createCard({ getSettings, tts }) {
   return {
     show,
     hide,
-    isOpen: () => open,
+    isOpen: () => open && host.isConnected,
     mode: () => mode,
     text: () => (open ? card.textContent.replace(/\s+/g, ' ').trim() : ''),
   };

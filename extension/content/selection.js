@@ -4,7 +4,7 @@
 
 import { isSingleWord } from '../shared/text.js';
 import { siteInList } from '../shared/settings.js';
-import { createShadowHost, isOurUi, readSelection } from './ui.js';
+import { ensureMounted, createShadowHost, isOurUi, readSelection } from './ui.js';
 
 const SIZE = 30;
 const WIDTH = 48;
@@ -84,6 +84,7 @@ export function initSelection({ getSettings, onTrigger }) {
       button.textContent = isSingleWord(selection.text) ? '查词' : '翻译';
       const left = Math.max(4, Math.min(selection.rect.right + 4, window.innerWidth - WIDTH - 4));
       const top = Math.max(4, Math.min(selection.rect.bottom + 4, window.innerHeight - SIZE - 4));
+      ensureMounted(host);
       Object.assign(host.style, { left: `${left}px`, top: `${top}px`, display: 'block' });
     }, delay);
   }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  aiModels,
   BUILTIN_ENGINE,
   DEFAULT_DICTIONARY_SOURCES,
   DEFAULT_SETTINGS,
@@ -155,4 +156,28 @@ test('站点匹配', () => {
   assert.equal(siteInList(['example.com'], 'https://www.example.com/page'), true);
   assert.equal(siteInList([], 'https://www.example.com/'), false);
   assert.equal(siteInList(['x'], 'not a url'), false);
+});
+
+test('服务商主模型保留原 ID，附加模型共享连接参数并独立选择、去重和回退', () => {
+  const main = createProfile({ id: 'provider', model: 'main', apiKey: 'test-key', temperature: 0.25,
+    extraModels: [{ model: 'other/v2', supportsVision: true, apiKey: 'discard' }, { model: ' other/v2 ' }, { model: 'main' }, null] });
+  const settings = mergeSettings({ schemaVersion: 2, ai: { profiles: [main] } });
+  const models = aiModels(settings);
+  assert.equal(models.length, 2);
+  assert.equal(models[0].id, 'provider');
+  const id = models[1].id;
+  const next = mergeSettings({ ...settings, page: { engine: id }, workbench: { engine: main.id },
+    quick: { engine: id }, ocr: { engine: 'ai', profileId: id } });
+  assert.equal(next.page.engine, id);
+  assert.equal(next.quick.engine, id);
+  assert.equal(next.workbench.engine, main.id);
+  assert.equal(next.ocr.profileId, id);
+  assert.deepEqual(next.ai.profiles[0].extraModels, [{ model: 'other/v2', supportsVision: true }]);
+  const { profile } = resolveEngine(next, id);
+  assert.equal(profile.model, 'other/v2');
+  assert.equal(profile.apiKey, 'test-key');
+  assert.equal(profile.temperature, 0.25);
+  assert.equal(profile.supportsVision, true);
+  next.ai.profiles[0].extraModels = [];
+  assert.equal(mergeSettings(next).page.engine, main.id);
 });

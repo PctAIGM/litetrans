@@ -340,7 +340,7 @@ async function* runStream(type, payload, signal) {
       yield { type: 'delta', text: delta };
     }
   } else if (type === MSG.TRANSLATE_SEGMENTS) {
-    yield* aiTranslateSegments(profile, { segments: payload.segments, target, style, signal });
+    yield* aiTranslateSegments(profile, { segments: payload.segments, context: payload.context, trackRequests: true, target, style, signal });
   } else {
     for await (const delta of aiOcrStream(profile, { imageDataUrl: payload.image, signal })) {
       yield { type: 'delta', text: delta };

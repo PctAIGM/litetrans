@@ -3,7 +3,7 @@
  */
 
 import { LANGUAGES } from '../../shared/languages.js';
-import { BUILTIN_ENGINE, ONLINE_ENGINE } from '../../shared/settings.js';
+import { aiModels, BUILTIN_ENGINE, ONLINE_ENGINE } from '../../shared/settings.js';
 
 export function languageOptions() {
   return LANGUAGES.map((l) => ({ value: l.code, label: l.label }));
@@ -21,7 +21,7 @@ export function engineOptions(settings, { builtinSupported = true, builtinLabel 
   /** @type {Array<{ value: string, label: string, disabled?: boolean }>} */
   const options = [{ value: ONLINE_ENGINE, label: ONLINE_LABEL }];
   options.push({ value: BUILTIN_ENGINE, label: builtinSupported ? builtinLabel : `${builtinLabel}（当前不可用）`, disabled: !builtinSupported });
-  for (const profile of settings.ai.profiles) {
+  for (const profile of aiModels(settings)) {
     options.push({ value: profile.id, label: `AI · ${profile.name}${profile.model ? `（${profile.model}）` : ''}` });
   }
   return options;
@@ -29,7 +29,7 @@ export function engineOptions(settings, { builtinSupported = true, builtinLabel 
 
 /** 只列出勾选了“支持图片”的档案。 */
 export function visionProfileOptions(settings) {
-  return settings.ai.profiles.filter((p) => p.supportsVision).map((p) => ({ value: p.id, label: `${p.name}（${p.model || '未填模型'}）` }));
+  return aiModels(settings).filter((p) => p.supportsVision).map((p) => ({ value: p.id, label: `${p.name}（${p.model || '未填模型'}）` }));
 }
 
 /** 截图识别方式的选项：本地离线（默认、免费）+ 各个支持图片的 AI 档案（更准，但花额度）。 */

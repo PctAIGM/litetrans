@@ -75,6 +75,20 @@ function runSource(nodes) {
   return { text: tidy(text), plain: tidy(text), refs: [] };
 }
 
+const navigation = 'nav,[role="navigation"],[role="tablist"],[role="menu"],[role="menubar"]';
+
+/** 面包屑中与链接路径一致的名称是标识符，路径本身不送译。 */
+function isPathLabel(el, text) {
+  const link = el.closest('a[href]');
+  if (!link || !link.closest('[aria-label*="breadcrumb" i],[aria-label*="面包屑"]')) return false;
+  const path = link.getAttribute('href').split(/[?#]/)[0].replace(/\/+$/, '');
+  try {
+    return decodeURIComponent(path.split('/').pop()) === text;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 翻译单位。
  * @typedef {{ kind: 'element', el: Element, granularity: 'block' | 'leaf', source: any }} ElementUnit
@@ -97,6 +111,19 @@ export function collectUnits(root, { granularity = 'block' } = {}) {
   const walk = (el) => {
     if (units.length >= MAX_UNITS || el.nodeType !== 1 || shouldSkipElement(el, granularity)) return;
 
+    // 导航由独立的标签组成，按文字节点回填，图标、计数和辅助文字保持原样。
+    if (granularity === 'block' && el.closest(navigation)) {
+      if (el.closest('[hidden],[aria-hidden="true"],[translate="no"],.sr-only') || LEAF_SKIP_TAGS.has(el.tagName)) return;
+      for (const node of el.childNodes) {
+        if (node.nodeType === 1) walk(/** @type {Element} */ (node));
+        if (node.nodeType !== 3 || units.length >= MAX_UNITS) continue;
+        const source = runSource([node]);
+        if (worthy(source.plain) && !isPathLabel(el, source.plain)) {
+          units.push({ kind: 'run', el, granularity: 'leaf', nodes: [node], source });
+        }
+      }
+      return;
+    }
     const { inlineText, atomic, blocks, directText } = classify(el);
     const allInline = blocks === 0;
     const isUnit = allInline && (inlineText + atomic > 0 || directText) && /\S/.test(el.textContent || '');

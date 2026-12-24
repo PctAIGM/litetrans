@@ -3,13 +3,14 @@
  *
  * - Chrome 内置引擎：按“叶子单位”纯文本翻译，几个翻译器实例各跑一条、每条顺序处理。
  * - 必应在线引擎：也是叶子单位，经后台翻译——几段拼成一次请求、并发几路，每段回来就写入。
- * - AI 引擎：按“块级单位”带占位符批量翻译（并发 3 批）。
+ * - AI 引擎：按“块级单位”带占位符批量翻译，按阅读顺序合批并流式回填。
  *
  * 翻译方向自动决定：页面语言和目标语言相同时改译成第二目标语言（见 shared/languages.js）。
  */
 
 /** @typedef {import('./renderer.js').PageMode} PageMode */
 
+import { packBatches, neighborContext, SEGMENT_CONCURRENCY, SEGMENT_BATCH_CHARS, SEGMENT_BATCH_SIZE } from '../../shared/ai/page-batches.js';
 import { SEGMENTS_PER_REQUEST, SEGMENT_REQUEST_CHARS } from '../../shared/online/bing.js';
 import { BUILTIN_ENGINE, ONLINE_ENGINE, resolveEngine, updateSettings } from '../../shared/settings.js';
 import { guessLanguage, isSameLanguage, resolveTarget } from '../../shared/languages.js';
@@ -19,14 +20,10 @@ import { collectUnits, sampleText, translationRoots } from './units.js';
 import { applyTranslation, isWriting, ourNodes, restoreUnit } from './renderer.js';
 
 const IO_MARGIN = '1200px';
-/** AI：一批 = 一次请求 */
-const BATCH_UNITS = 8;
-const BATCH_CHARS = 1500;
-const CONCURRENCY = 3;
 const MO_DEBOUNCE = 250;
 
 /**
- * @param {{ getSettings: () => any, indicator: { showProgress: (done: number, total: number) => void, showIdle: (done: number) => void, showError: (message: string, actions?: Array<{ label: string, run: () => void }>) => void, hide: () => void } }} params
+ * @param {{ getSettings: () => any, indicator: { showProgress: (done: number, total: number, stats?: any) => void, showIdle: (done: number, stats?: any) => void, showError: (message: string, actions?: Array<{ label: string, run: () => void }>) => void, hide: () => void } }} params
  */
 export function createPageTranslator({ getSettings, indicator }) {
   const state = {
@@ -77,7 +74,8 @@ export function createPageTranslator({ getSettings, indicator }) {
   const mutations = [];
   /** @type {Set<Element>} */
   const changedText = new Set();
-  const report = () => indicator.showProgress(state.done, state.total);
+  const stats = { reason: '', fallback: 0, requests: 0, active: 0, retries: 0, chars: 0, cached: 0, failed: 0 };
+  const report = () => indicator.showProgress(state.done, state.total, state.profile ? stats : undefined);
 
   // ---------- 注册 ----------
 
@@ -135,11 +133,12 @@ export function createPageTranslator({ getSettings, indicator }) {
   // ---------- 排队 ----------
 
   // 同一轮翻译按原文排队。滚动时节点可以消失或重新挂载，请求和缓存独立于节点。
-  function enqueue(unit, priority) {
+  function enqueue(unit, priority, schedule = true) {
     if (unit.completed || unit.state?.applied != null) return;
     const text = state.translator ? unit.source.plain : unit.source.text;
     const cached = state.cache.get(text);
     if (cached !== undefined) {
+      stats.cached++;
       writeResult(unit, cached);
       return;
     }
@@ -150,7 +149,7 @@ export function createPageTranslator({ getSettings, indicator }) {
       state.queue.push(job);
       state.total++;
       state.translating = true;
-      pump();
+      if (schedule) pump();
     }
     unit.priority = priority;
     job.priority = Math.min(job.priority, priority);
@@ -169,15 +168,23 @@ export function createPageTranslator({ getSettings, indicator }) {
     if (value && value !== unit.source.text && value !== unit.source.plain) applyTranslation(unit, value, state.mode);
   }
 
-  function finish(job, out) {
+  const failures = new Set();
+
+  function finish(job, out, failed = false) {
     if (state.pending.get(job.text) !== job) return;
     const value = String(out ?? '').trim();
     state.pending.delete(job.text);
     // 即使原节点已被虚拟列表移除，也保存结果供下一次挂载使用。
-    if (value) state.cache.set(job.text, value);
+    if (failed) failures.add(job.text);
+    else if (value) {
+      failures.delete(job.text);
+      state.cache.set(job.text, value);
+    }
+    stats.failed = failures.size;
     for (const unit of job.targets) {
       unit.job = null;
-      writeResult(unit, value);
+      if (failed) unit.completed = true;
+      else writeResult(unit, value);
     }
     state.done++;
     report();
@@ -194,6 +201,7 @@ export function createPageTranslator({ getSettings, indicator }) {
         state.total--;
         continue;
       }
+      if (batch.length && Boolean(job.manualRetry) !== Boolean(batch[0].manualRetry)) break;
       const alone = online && /\n\s*\n/.test(job.text);
       if (batch.length && (alone || chars + job.text.length > maxChars)) break;
       state.queue.shift();
@@ -203,6 +211,114 @@ export function createPageTranslator({ getSettings, indicator }) {
       if (alone) break;
     }
     return batch;
+  }
+
+  const region = 'article,main,nav,aside,footer,[role="main"],[role="navigation"],[role="article"]';
+  const article = 'article,[role="article"]';
+  const regionOf = unit => unit.el.closest(region) || document.body || document.documentElement;
+
+  // 同一次调度只遍历一次文档，每个区域只测量一次，避免每发一批都触发布局。
+  function articlePlans() {
+    const regions = new Map();
+    for (const unit of state.units) {
+      const root = regionOf(unit);
+      if (!regions.has(root)) regions.set(root, []);
+      regions.get(root).push(unit);
+    }
+    const plans = new Map();
+    return (root) => {
+      if (plans.has(root)) return plans.get(root);
+      const units = (regions.get(root) || []).filter(unit => isAttached(unit) &&
+        unit.el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+        unit.el.getClientRects().length);
+      units.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1);
+      const texts = units.map(unit => unit.source.text);
+      const headings = new Set();
+      units.forEach((unit, i) => {
+        if (/^H[1-6]$/.test(unit.el.tagName)) headings.add(i);
+      });
+      const parts = packBatches(texts, undefined, undefined, headings);
+      const plan = { units, texts, headings, parts };
+      plans.set(root, plan);
+      return plan;
+    };
+  }
+
+  function takeArticleBatch(planFor) {
+    while (state.queue.length) {
+      const first = state.queue[0];
+      const anchor = [...first.targets].find(isAttached);
+      if (!anchor) {
+        state.queue.shift();
+        state.pending.delete(first.text);
+        state.total--;
+        continue;
+      }
+      const root = regionOf(anchor);
+      const { units, texts, headings, parts } = planFor(root);
+      const index = units.indexOf(anchor);
+      if (index < 0) {
+        // 观察回调和发送之间元素可能被隐藏，重新可见时仍可排队。
+        first.targets.delete(anchor);
+        anchor.job = null;
+        continue;
+      }
+      const part = parts.find(items => items[0].index <= index && items.at(-1).index >= index);
+      const batch = [];
+      let start = units.length;
+      let end = 0;
+      for (const { index: i } of part) {
+        const unit = units[i];
+        enqueue(unit, first.priority, false);
+        if (unit.job?.queued) {
+          unit.job.queued = false;
+          batch.push(unit.job);
+          start = Math.min(start, i);
+          end = i + 1;
+        }
+      }
+      // 动态追加时，已翻译的相邻原文只作参考，不重新请求译文。
+      const heading = [...headings].filter(i => i <= start).pop();
+      const context = {
+        title: document.title.slice(0, 250),
+        heading: heading == null ? '' : units[heading].source.plain.slice(0, 250),
+        ...neighborContext(texts, start, end),
+      };
+      // 仅合并同一信息流中已触发翻译的完整短帖，保留文章边界。
+      if (parts.length === 1 && root.matches(article) && !context.before && !context.after) {
+        const feed = root.parentElement?.closest('main,aside,nav,[role="feed"],[role="main"],article');
+        const seen = new Set([root]);
+        const groups = batch.map(() => 0);
+        let chars = batch.reduce((n, job) => n + job.text.length, 0);
+        for (const job of state.queue) {
+          if (batch.length >= SEGMENT_BATCH_SIZE || chars >= SEGMENT_BATCH_CHARS) break;
+          if (!job.queued) continue;
+          const next = [...job.targets].find(isAttached);
+          if (!next) continue;
+          const other = regionOf(next);
+          if (seen.has(other) || !other.matches(article)) continue;
+          if (other.parentElement?.closest('main,aside,nav,[role="feed"],[role="main"],article') !== feed) continue;
+          seen.add(other);
+          const plan = planFor(other);
+          if (plan.parts.length !== 1) continue;
+          const length = plan.texts.reduce((n, text) => n + text.length, 0);
+          if (batch.length + plan.units.length > SEGMENT_BATCH_SIZE || chars + length > SEGMENT_BATCH_CHARS) break;
+          chars += length;
+          for (const unit of plan.units) {
+            enqueue(unit, job.priority, false);
+            if (!unit.job?.queued) continue;
+            unit.job.queued = false;
+            batch.push(unit.job);
+            groups.push(seen.size - 1);
+          }
+        }
+        if (groups.at(-1)) Object.assign(context, { heading: '', groups });
+      }
+      state.queue = state.queue.filter(job => job.queued);
+      stats.chars += batch.reduce((n, job) => n + job.text.length, 0);
+      return { batch, context };
+    }
+    return { batch: [], context: undefined };
   }
 
   // 短时间内同屏文字合并发送。新视口有空闲并发槽时无需等待上一屏整批结束。
@@ -217,28 +333,60 @@ export function createPageTranslator({ getSettings, indicator }) {
     flushTimer = 0;
     if (!state.active) return;
     const online = state.engineId === ONLINE_ENGINE;
-    const limit = state.translator ? state.translators.length : online ? 4 : CONCURRENCY;
+    const limit = state.translator ? state.translators.length : online ? 4 : SEGMENT_CONCURRENCY;
     state.queue.sort((a, b) => a.priority - b.priority);
+    let planFor;
     while (state.inflight < limit && state.queue.length) {
       const translator = state.translators.find(t => !busyTranslators.has(t));
       if (state.translator && !translator) break;
-      const batch = translator ? takeBatch(1, Infinity, false)
-        : online ? takeBatch(SEGMENTS_PER_REQUEST, SEGMENT_REQUEST_CHARS, true)
-        : takeBatch(BATCH_UNITS, BATCH_CHARS, false);
+      let batch;
+      let context;
+      if (translator) batch = takeBatch(1, Infinity, false);
+      else if (online) batch = takeBatch(SEGMENTS_PER_REQUEST, SEGMENT_REQUEST_CHARS, true);
+      else if (state.queue[0].manualRetry) {
+        batch = takeBatch(8, SEGMENT_BATCH_CHARS, false);
+        stats.chars += batch.reduce((sum, job) => sum + job.text.length, 0);
+      } else ({ batch, context } = takeArticleBatch(planFor ??= articlePlans()));
       if (!batch.length) break;
-      void runBatch(batch, translator);
+      void runBatch(batch, translator, context);
     }
     if (!state.queue.length && !state.inflight) {
       state.translating = false;
-      if (getSettings().page.showFloatingButton) indicator.showIdle(state.done);
+      if (state.profile && failures.size) {
+        indicator.showError(failures.size + ' 段未翻译 · ' + (stats.reason || '缺少译文'), [
+          { label: '补译', run: retryMissing },
+          { label: '关闭', run: () => indicator.showIdle(state.done, stats) },
+        ]);
+      } else if (getSettings().page.showFloatingButton) indicator.showIdle(state.done, state.profile ? stats : undefined);
       else indicator.hide();
     }
+  }
+
+  function retryMissing() {
+    if (!state.active || !failures.size) return;
+    const previous = new Set(failures);
+    failures.clear();
+    stats.failed = 0;
+    stats.reason = '';
+    for (const unit of state.units) {
+      if (!previous.has(unit.source.text) || !isAttached(unit) || unit.state?.applied != null) continue;
+      unit.completed = false;
+      const alreadyQueued = state.pending.has(unit.source.text);
+      enqueue(unit, 0);
+      if (unit.job && !alreadyQueued) {
+        unit.job.manualRetry = true;
+        state.done--;
+        state.total--;
+      }
+    }
+    report();
+    pump();
   }
 
   const BUILTIN_INSTANCES = 3;
   let builtinFailures = 0;
 
-  async function runBatch(batch, translator) {
+  async function runBatch(batch, translator, context) {
     state.inflight++;
     if (translator) busyTranslators.add(translator);
     const runId = state.runId;
@@ -257,12 +405,47 @@ export function createPageTranslator({ getSettings, indicator }) {
       }
       const events = streamRequest(
         MSG.TRANSLATE_SEGMENTS,
-        { segments: batch.map(job => job.text), engine: online ? ONLINE_ENGINE : state.profile.id, target: state.target },
+        { segments: batch.map(job => job.text), context, engine: online ? ONLINE_ENGINE : state.profile.id, target: state.target },
         { signal: controller.signal },
       );
       for await (const event of events) {
         if (stale()) return;
-        if (event.type === 'item' && batch[event.index]) finish(batch[event.index], event.text);
+        if (event.type === 'blocked') {
+          const reason = event.status === 429 ? '模型接口限流或额度不足' : '请检查模型密钥及权限';
+          const engineId = state.engineId;
+          const mode = state.mode;
+          state.runId++;
+          state.translating = false;
+          state.io?.disconnect();
+          state.mo?.disconnect();
+          clearTimeout(state.moTimer);
+          clearTimeout(flushTimer);
+          state.queue = [];
+          state.inflight = 0;
+          stats.active = 0;
+          stats.reason = reason;
+          for (const request of state.aborters) request.abort();
+          indicator.showError(reason + ' (HTTP ' + event.status + ')', [
+            { label: '重试', run: () => void start({ engineId, mode }) },
+            { label: '还原', run: () => void stop() },
+          ]);
+          return;
+        }
+        if (event.type === 'fallback') {
+          stats.fallback += event.count;
+          report();
+        }
+        if (event.type === 'issue') stats.reason = event.reason;
+        if (event.type === 'incomplete' && !stats.reason) stats.reason = '译文缺失或格式不匹配';
+        if (event.type === 'request') {
+          stats.active += event.active ? 1 : -1;
+          if (event.active) stats.requests++;
+          if (event.retry) stats.retries++;
+          report();
+        }
+        if (event.type === 'item' && batch[event.index]) {
+          finish(batch[event.index], event.text, event.failed);
+        }
         if (event.type === 'result') batch.forEach((job, i) => finish(job, event.results?.[i]));
       }
     } catch (err) {
@@ -302,6 +485,7 @@ export function createPageTranslator({ getSettings, indicator }) {
     state.byNode = new WeakMap();
     state.byContainer = new WeakMap();
     state.cache.clear();
+    failures.clear();
     state.queue = [];
     state.inflight = 0;
     busyTranslators.clear();
@@ -310,6 +494,8 @@ export function createPageTranslator({ getSettings, indicator }) {
     mutations.length = 0;
     changedText.clear();
     state.moTimer = 0;
+    for (const key of Object.keys(stats)) stats[key] = 0;
+    stats.reason = '';
     state.done = 0;
     state.total = 0;
     state.translating = false;
@@ -340,7 +526,7 @@ export function createPageTranslator({ getSettings, indicator }) {
     state.translators = [];
     // AI 看得懂占位符，整段带格式翻译；纯文本进出的引擎细分到叶子，免得把链接合并丢
     state.granularity = engine?.kind === 'ai' ? 'block' : 'leaf';
-    indicator.showProgress(0, 0);
+    report();
 
     // 页面语言：按字符集粗判，判断不出再看页面自己声明的。不用 Chrome 的语种识别——它的模型组件
     // 要联网下载，下载不了时会一直等着，整页翻译就迟迟不动
@@ -464,6 +650,7 @@ export function createPageTranslator({ getSettings, indicator }) {
     return {
       active: state.active,
       translating: state.translating || state.queue.length > 0 || state.inflight > 0,
+      aiStats: state.profile ? { ...stats } : undefined,
       done: state.done,
       total: state.total,
       mode: state.active ? state.mode : current.page.mode,

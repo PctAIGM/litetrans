@@ -2,7 +2,7 @@
  * 翻译面板在网页里的“外壳”：固定的浮层、拖动、位置记忆、截图时临时收起。面板里的内容在 panel.js。
  */
 
-import { createShadowHost } from '../ui.js';
+import { ensureMounted, createShadowHost } from '../ui.js';
 import { PANEL_CSS, createWorkbenchPanel } from './panel.js';
 
 const POSITION_KEY = 'ui:panel';
@@ -58,6 +58,7 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
   }
 
   function show() {
+    ensureMounted(host);
     const { width, height } = size();
     host.style.display = 'block';
     place(savedPos || { left: (window.innerWidth - width) / 2, top: (window.innerHeight - height) / 2 });
@@ -153,7 +154,7 @@ export function createWorkbenchHost({ getSettings, ocr, speak, stopSpeaking }) {
     open,
     hide,
     panel,
-    isOpen: () => openState,
+    isOpen: () => openState && host.isConnected,
     /** 焦点是否在面板里（闭合 Shadow DOM 里获得焦点时，document.activeElement 就是宿主元素）。 */
     hasFocus: () => document.activeElement === host,
     /** 截图前临时收起，免得被截进图里。 */

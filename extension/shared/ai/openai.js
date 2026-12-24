@@ -76,7 +76,7 @@ async function httpError(response) {
  * 流式对话。逐段产出 `{ delta, reasoning }`，最后产出 `{ usage }`。
  * @param {{ baseUrl: string, apiKey?: string, model: string, temperature?: number | null }} profile
  * @param {Array<{ role: string, content: unknown }>} messages
- * @param {{ signal?: AbortSignal, maxTokens?: number, timeoutMs?: number }} [options]
+ * @param {{ signal?: AbortSignal, maxTokens?: number, timeoutMs?: number, onRequest?: (active: boolean) => void }} [options]
  */
 export async function* streamChat(profile, messages, options = {}) {
   if (!profile?.model) throw new Error('未填写模型名');
@@ -88,6 +88,7 @@ export async function* streamChat(profile, messages, options = {}) {
     if (signal.aborted) controller.abort();
     else signal.addEventListener('abort', onAbort, { once: true });
   }
+  let requested = false;
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 120000);
   try {
     const body = { model: profile.model, messages, stream: true };
@@ -98,11 +99,24 @@ export async function* streamChat(profile, messages, options = {}) {
 
     let response;
     try {
+      requested = true;
+      options.onRequest?.(true);
       response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
     } catch (err) {
       throw friendlyNetworkError(err, url);
     }
     if (!response.ok) throw await httpError(response);
+
+    // 部分兼容服务忽略 stream 参数，直接返回完整的 chat completion。
+    if (response.headers.get('content-type')?.includes('application/json')) {
+      const json = await response.json();
+      if (json?.error) throw new Error(json.error.message || '模型返回错误');
+      const choice = json?.choices?.[0];
+      const delta = extractText((choice?.message || choice?.delta)?.content);
+      if (delta) yield { delta, reasoning: '' };
+      yield { usage: json?.usage || null };
+      return;
+    }
 
     let usage = null;
     // 模型说完的标志：收到 [DONE] 或 finish_reason。有的接口说完后不马上断开连接，
@@ -128,6 +142,7 @@ export async function* streamChat(profile, messages, options = {}) {
     }
     yield { usage };
   } finally {
+    if (requested) options.onRequest?.(false);
     clearTimeout(timeout);
     if (signal) signal.removeEventListener('abort', onAbort);
   }

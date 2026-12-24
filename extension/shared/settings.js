@@ -61,6 +61,15 @@ function clampNumber(value, min, max, fallback) {
 function normalizeProfile(raw) {
   if (!isPlainObject(raw)) return null;
   const str = (v) => (typeof v === 'string' ? v : '');
+  const model = str(raw.model).trim();
+  const seen = new Set([model]);
+  const extraModels = [];
+  for (const entry of Array.isArray(raw.extraModels) ? raw.extraModels : []) {
+    const name = str(entry?.model).trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    extraModels.push({ model: name, supportsVision: entry.supportsVision === true });
+  }
   const rawTemperature = raw.temperature;
   const temperature =
     rawTemperature === null || rawTemperature === undefined || rawTemperature === '' ? NaN : Number(rawTemperature);
@@ -70,10 +79,21 @@ function normalizeProfile(raw) {
     type: 'openai',
     baseUrl: str(raw.baseUrl).trim(),
     apiKey: str(raw.apiKey).trim(),
-    model: str(raw.model).trim(),
+    model,
+    extraModels,
     supportsVision: Boolean(raw.supportsVision),
     temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : null,
   };
+}
+
+/** 保留旧档案 ID 给主模型，其他模型的 ID 不受列表顺序影响。密钥只存于所属档案。 */
+export function aiModels(settings) {
+  return settings.ai.profiles.flatMap(profile => [
+    profile,
+    ...(profile.extraModels || []).map(entry => ({
+      ...profile, ...entry, id: profile.id + '::' + entry.model,
+    })),
+  ]);
 }
 
 /** 生成模型档案 id（http 页面上没有 crypto.randomUUID，所以带兜底）。 */
@@ -142,11 +162,14 @@ export function mergeSettings(input) {
   };
 
   const profiles = Array.isArray(src.ai?.profiles) ? src.ai.profiles.map(normalizeProfile).filter(Boolean) : [];
+  const ids = new Set(aiModels({ ai: { profiles } }).map(p => p.id));
   /** 引擎 id：在线、内置，或某个存在的模型档案；档案被删掉的回落到在线引擎 */
   const engineOr = (value, fallback) => {
     const id = typeof value === 'string' ? value : '';
     if (id === ONLINE_ENGINE || id === BUILTIN_ENGINE) return id;
-    return profiles.some((p) => p.id === id) ? id : fallback;
+    if (ids.has(id)) return id;
+    // 取消启用附加模型后优先回到同一服务商的主模型。
+    return profiles.find(p => id.startsWith(p.id + '::'))?.id || fallback;
   };
 
   const sel = isPlainObject(src.selection) ? src.selection : {};
@@ -199,8 +222,9 @@ export function mergeSettings(input) {
 export function resolveEngine(settings, engineId) {
   if (engineId === ONLINE_ENGINE) return { kind: 'bing' };
   if (engineId === BUILTIN_ENGINE) return { kind: 'builtin' };
-  const profiles = settings.ai.profiles;
-  const profile = profiles.find((p) => p.id === engineId) || profiles[0] || null;
+  const profiles = aiModels(settings);
+  const profile = profiles.find(p => p.id === engineId) ||
+    settings.ai.profiles.find(p => engineId?.startsWith(p.id + '::')) || profiles[0] || null;
   return profile ? { kind: 'ai', profile } : null;
 }
 

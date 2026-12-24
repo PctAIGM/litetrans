@@ -86,7 +86,19 @@ function replyFor(body) {
   const userText = parts ? parts.filter((p) => p.type === 'text').map((p) => p.text).join('') : String(user?.content ?? '');
   if (parts?.some((p) => p.type === 'image_url')) return 'Recognized text from the screenshot.\nSecond paragraph here.';
   if (userText.trim() === '请只回复 OK') return 'OK';
-  if (/JSON/.test(system) && userText.trim().startsWith('[')) return JSON.stringify(JSON.parse(userText).map((t) => `译：${t}`));
+  if (body.model === 'tencent/Hunyuan-MT-7B') {
+    assert(!system && messages.length === 1, '混元翻译应使用单条用户消息');
+    const source = userText.slice(userText.indexOf('\n\n') + 2);
+    if (!source.startsWith('{')) return '译：' + source;
+    if (mergeAllRows) return '这些段落被合并了';
+    const output = {};
+    for (const [id, text] of Object.entries(JSON.parse(source))) {
+      if (damagePage && /^Review paragraph [12] with ⟦/.test(text)) output[id] = '缺失标记';
+      else output[id] = '译：' + text.replace(/(⟦1⟧|<b1>)formatting/g, '$1译：formatting');
+    }
+    return JSON.stringify(output, null, collapsePage ? 0 : 2);
+  }
+  if (/JSONL/.test(system)) return JSON.parse(userText).segments.map(({ id, text }) => JSON.stringify([id, `译：${text}`])).join('\n');
   return `译：${userText}`;
 }
 
@@ -96,6 +108,10 @@ const MODELS = ['mock-model', 'mock-vision'];
 const aiRequests = [];
 /** @type {Array<{ text: string, to: string, from: string }>} */
 const bingCalls = [];
+let rateLimitPage = false;
+let damagePage = false;
+let collapsePage = false;
+let mergeAllRows = false;
 let slowPageResponse;
 let slowPanelResponse;
 /** 必应翻译页面的样本（取调用参数用） */
@@ -125,6 +141,11 @@ async function startServer() {
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw || '{}');
       aiRequests.push(body);
+      if (rateLimitPage) {
+        res.writeHead(429);
+        res.end('busy');
+        return;
+      }
       assert(body.stream === true, 'AI 请求应当是流式的');
       const text = replyFor(body);
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
@@ -299,6 +320,7 @@ try {
   let article = null;
   let optionsPage = null;
   let profileId = '';
+  let secondaryId = '';
 
   const storedSettings = () => sw().then((w) => w.evaluate(() => chrome.storage.local.get('settings'))).then((s) => s.settings || {});
 
@@ -456,7 +478,7 @@ try {
 
     // 添加 AI 模型：填接口地址后读取模型列表，自动选上第一个
     await openSection('ai');
-    await optionsPage.getByRole('button', { name: '＋ 添加模型' }).click();
+    await optionsPage.getByRole('button', { name: '＋ 添加服务商' }).click();
     const card = optionsPage.locator('.profile').first();
     await card.getByPlaceholder('名称').fill('测试模型');
     await card.getByPlaceholder('https://api.example.com/v1').fill(`${base}/v1`);
@@ -476,6 +498,20 @@ try {
     assert(profile.name === '测试模型' && profile.model === 'mock-model' && profile.supportsVision === true && profile.baseUrl === `${base}/v1`, `档案内容不对：${JSON.stringify(profile)}`);
     assert(profile.models === undefined, '读到的模型列表不该存进档案');
     profileId = profile.id;
+    const search = card.getByRole('searchbox', { name: '搜索或添加模型' });
+    await search.fill('vision');
+    await card.getByRole('checkbox', { name: 'mock-vision', exact: true }).check();
+    await until('同一服务商启用第二个模型', async () => (await storedSettings()).ai.profiles[0].extraModels?.length === 1);
+    await search.fill('custom/model');
+    await card.getByRole('button', { name: '添加此模型' }).click();
+    await until('手动添加模型', async () => (await storedSettings()).ai.profiles[0].extraModels.length === 2);
+    await card.getByRole('checkbox', { name: 'custom/model', exact: true }).click();
+    await until('取消启用手动模型', async () => (await storedSettings()).ai.profiles[0].extraModels.length === 1);
+    await optionsPage.reload();
+    await card.getByRole('checkbox', { name: 'mock-vision', exact: true }).waitFor();
+    assert(await card.getByRole('checkbox', { name: 'mock-vision', exact: true }).isChecked(), '刷新后应保留已启用模型');
+    assert((await storedSettings()).ai.profiles.length === 1, '同服务商只保存一份凭据');
+    await optionsPage.screenshot({ path: path.join(shotsDir, 'options-models.png') });
 
     // 整页翻译和翻译面板改用这个模型；快速翻译保持在线引擎（后面分别验证）
     const engineLabel = `AI · 测试模型（mock-model）`;
@@ -483,6 +519,9 @@ try {
       await openSection(section);
       const select = settingsOf(optionsPage, section, '翻译引擎').locator('select');
       assert((await select.locator('option', { hasText: engineLabel }).count()) === 1, `「${section}」的引擎下拉里没有新加的模型`);
+      const extra = select.locator('option', { hasText: 'AI · 测试模型（mock-vision）' });
+      assert(await extra.count() === 1, '每个启用的模型应能单独选择');
+      secondaryId = await extra.getAttribute('value');
       await select.selectOption({ label: engineLabel });
     }
     await until('引擎设置写入存储', async () => {
@@ -686,13 +725,22 @@ try {
   });
 
   await step('整页翻译（AI）：整段带占位符批量翻译，行内元素原样保留', async () => {
+    await article.evaluate(() => {
+      const extra = document.createElement('div');
+      extra.id = 'extra-context';
+      extra.innerHTML = '<p hidden>Hidden secret</p>' + Array.from({ length: 12 }, (_, i) => `<p>Additional paragraph ${i}</p>`).join('');
+      document.querySelector('#p4').before(extra);
+    });
     const before = aiRequests.length;
     const res = await toTab('page:toggle', { engineId: profileId, mode: 'replace' });
     assert(res?.ok, `page:toggle 失败：${JSON.stringify(res)}`);
     await waitPageDone(6);
     const state = await snapshot();
     assert(state.page.granularity === 'block', `AI 引擎应当按块翻译：${state.page.granularity}`);
-    assert(aiRequests.length > before, 'AI 翻译没有发起请求');
+    assert(aiRequests.length === before + 1, 'AI 短文应一次发送');
+    const input = JSON.parse(aiRequests.at(-1).messages[1].content);
+    assert(input.segments.length === 19 && !JSON.stringify(input).includes('Hidden secret'), '应合并超过八段的正文并排除隐藏段落');
+    assert(input.context.title === 'LiteTrans smoke article' && input.segments.at(-1).text.startsWith('Far below'), '应携带标题并合并屏幕下方的正文');
 
     const dom = await domOf(article, ['title', 'p1', 'p2', 'p3', 'p4']);
     const link = await article.evaluate(() => ({ text: document.getElementById('link')?.textContent, mark: document.getElementById('link')?.dataset.mark }));
@@ -704,11 +752,35 @@ try {
     assert((await article.evaluate(() => document.querySelector('#p2 code')?.textContent)) === 'const x = 1', '行内代码被动了');
     assert((await article.evaluate(() => document.getElementById('no')?.textContent)) === 'Brand Name', 'translate="no" 的内容被动了');
     assert(dom.p2 === '译：Keep this code const x = 1 inline and Brand Name untouched.', `p2 不对：${dom.p2}`);
-    assert(dom.p4 === 'Far below the fold, translated lazily.', `视口外的段落不该提前翻译：${dom.p4}`);
+    assert(dom.p4 === '译：Far below the fold, translated lazily.', `AI 应合并短文末段：${dom.p4}`);
     await article.evaluate(() => document.getElementById('link').click());
     assert((await article.evaluate(() => window.__clicked)) === 2, '翻译后链接的点击监听丢了');
+    await article.evaluate(() => document.querySelector('#p3').insertAdjacentHTML('afterend', '<p id="added-context">It refers to the previous paragraph.</p>'));
+    await until('AI 增量翻译', async () => (await domOf(article, ['added-context']))['added-context']?.startsWith('译：'));
+    const added = JSON.parse(aiRequests.at(-1).messages[1].content);
+    assert(added.segments.length === 1 && added.context.before.includes('The third paragraph') && added.context.after.includes('Additional paragraph 0'), '新增段落应引用相邻原文');
+    await article.evaluate(() => document.querySelector('#added-context').remove());
     await toTab('page:toggle');
+    await article.evaluate(() => document.querySelector('#extra-context').remove());
     assert((await article.evaluate(() => document.body.innerHTML)) === bodyBefore, 'AI 翻译还原后页面不一致');
+  });
+
+  await step('AI 信息流短帖一次请求，保留分组并统计实际请求', async () => {
+    const before = aiRequests.length;
+    await article.evaluate(() => {
+      document.body.insertAdjacentHTML('afterbegin', '<main id="feed">' +
+        Array.from({ length: 12 }, (_, i) => '<article><p>Short post ' + i + '</p></article>').join('') + '</main>');
+    });
+    await toTab('page:toggle', { engineId: secondaryId, mode: 'replace' });
+    await waitPageDone(19);
+    assert(aiRequests.slice(before).every(req => req.model === 'mock-vision'), '整页翻译应使用第二个模型');
+    const inputs = aiRequests.slice(before).map(req => JSON.parse(req.messages[1].content));
+    const feed = inputs.find(input => input.context.groups);
+    assert(inputs.length === 2 && new Set(feed?.context.groups).size === 12, '12 条短帖应合批，普通正文单独发送');
+    const { aiStats } = (await snapshot()).page;
+    assert(aiStats.requests === 2 && aiStats.active === 0 && !aiStats.failed, 'AI 请求计数应与实际一致');
+    await toTab('page:toggle');
+    await article.evaluate(() => document.querySelector('#feed').remove());
   });
 
   await step('整页翻译（在线引擎）：中文页面自动改译成英文', async () => {
@@ -940,6 +1012,13 @@ try {
     assert(panel.origin === model && panel.resultShown === '译：Hello from the panel' && panel.stopHidden, '迟到的必应结果不能覆盖 AI');
     assert(aiRequests.length === aiBefore + 1, '选择一次 AI 只能调用一次模型');
     await article.screenshot({ path: path.join(shotsDir, 'workbench-ai.png') });
+    await panelAction({ select: 'engine', value: secondaryId });
+    await until('同一服务商切换模型自动重译', async () => {
+      const current = (await snapshot()).workbench;
+      return !current.busy && current.origin === 'AI · 测试模型（mock-vision）' && current.result === '译：Hello from the panel';
+    });
+    assert(aiRequests.length === aiBefore + 2 && aiRequests.at(-1).model === 'mock-vision', '切换后只应调用一次第二个模型');
+    assert((await storedSettings()).page.engine === profileId, '面板切换不应影响整页翻译');
     await panelAction({ select: 'engine', value: 'bing' });
     await until('切回必应自动重译', async () => {
       const p = (await snapshot()).workbench;
@@ -1174,12 +1253,17 @@ try {
       assert(context.pages().length === count, '选区翻译不应新增窗口或页面');
     };
     await select(article, 'word');
+    // 模拟 X 加载完成后移除扩展节点，检查真实可见性，不能只依赖内部状态。
+    const detachHosts = () => article.evaluate(() => document.querySelectorAll('html > [data-lt]').forEach(el => el.remove()));
+    await detachHosts();
     const beforeWord = bingCalls.length;
     await command('lookup-selection', tabId);
     await until('查词快捷键选单词显示词典', async () => {
       const { card, workbench } = await snapshot();
       return card.mode === 'word' && card.text.includes('有道词典') && !workbench.open;
     }, 5000);
+    await article.locator('[data-lt]:visible').first().waitFor({ timeout: 3000 });
+    await detachHosts();
     assert(bingCalls.length === beforeWord, '查词快捷键不应翻译单词');
     await select(article, 'word');
     await translateSelection('open-workbench', 'hello');
@@ -1275,6 +1359,106 @@ try {
       await worker.evaluate(() => globalThis.restoreFetch());
     }
     console.log(`    （有道请求 ${youdaoRequests.length} 次；必应翻译请求 ${bingCalls.length} 次）`);
+  });
+
+  await step('混元翻译：通用导航、正文合批与补译', async () => {
+    const samplePage = await context.newPage();
+    const url = base + '/translation-navigation';
+    const body = '<!doctype html><html lang="en"><header><nav aria-label="Breadcrumbs"><ol>' +
+      '<li><a href="/samplelib"><span>samplelib</span></a></li><li><a href="/samplelib/samplelib"><span>samplelib</span></a></li></ol></nav>' +
+      '<nav><ul><li><a id="topic"><svg></svg><span>Topics</span><span>375</span><span hidden>Hidden</span></a></li></ul></nav></header>' +
+      '<main><div id="tabs" role="tablist">' +
+      ['Overview', 'History', 'Reports', 'More files'].map((name, i) =>
+        '<a role="tab"><svg></svg>' + name + '<span>' + i + '</span></a>').join('') +
+      '</div><article>' +
+      Array.from({ length: 88 }, (_, i) => '<p style="margin:0">Review paragraph ' + i + ' with <b>formatting</b>.</p>').join('') + '</article></main></html>';
+    await samplePage.route(url, route => route.fulfill({ contentType: 'text/html', body }));
+    const w = await sw();
+    const settings = await storedSettings();
+    const mt = structuredClone(settings);
+    mt.ai.profiles[0].model = 'tencent/Hunyuan-MT-7B';
+    const save = settings => w.evaluate(settings => chrome.storage.local.set({ settings }), settings);
+    try {
+      await save(mt);
+      await samplePage.goto(url);
+      const id = await w.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, url);
+      const message = type => w.evaluate(([id, type, engineId]) => chrome.tabs.sendMessage(id, { type, engineId, mode: 'replace' }), [id, type, profileId]);
+      await until('测试页内容脚本就绪', () => message('debug:state').then(r => r?.ok, () => false));
+      const before = aiRequests.length;
+      await message('page:toggle');
+      await until('混元批量翻译完成', async () => {
+        const page = (await message('debug:state')).data.page;
+        return page.done > 0 && !page.translating && !page.aiStats.active;
+      });
+      const page = (await message('debug:state')).data.page;
+      const crumbs = await samplePage.locator('ol a').allTextContents();
+      assert(crumbs.join('/') === 'samplelib/samplelib', '面包屑的路径标识符应保持原样');
+      assert(await samplePage.locator('#topic').textContent() === '译：Topics375Hidden', '只翻译导航文字');
+      const inputs = aiRequests.slice(before).map(req => req.messages[0].content);
+      assert(inputs.every(text => !/samplelib|Hidden|375/.test(text)), '路径、辅助文字和计数不能发给模型');
+      assert(inputs.some(text => text.includes('Topics')), '标签应使用模型实际译文');
+      assert(page.aiStats.requests === inputs.length && !page.aiStats.retries && !page.aiStats.failed, '混元批量翻译请求异常');
+      const tabs = await samplePage.locator('#tabs a').allTextContents();
+      assert(tabs.join('|') === '译：Overview0|译：History1|译：Reports2|译：More files3', '页签文字和计数分开处理');
+      assert(await samplePage.locator('#tabs svg').count() === 4, '保留图标');
+      assert(page.done === 93 && inputs.filter(text => text.includes('Review paragraph')).length === 3, '88 段正文只需 3 个请求');
+      assert(await samplePage.locator('p', { hasText: '译：Review' }).count() === 88, '混元译文应完整写回');
+      await message('page:toggle');
+      await samplePage.evaluate(() => { document.querySelector('header').remove(); document.querySelector('#tabs').remove(); });
+      damagePage = true;
+      await message('page:toggle');
+      await until('漏段与行内标记补译', async () => {
+        const state = (await message('debug:state')).data.page;
+        return state.done === 88 && !state.translating;
+      });
+      const stats = (await message('debug:state')).data.page.aiStats;
+      assert(stats.retries === 1 && stats.failed === 0, '仅补发两个缺失段落中的文字');
+      assert(await samplePage.locator('p', { hasText: '译：Review' }).count() === 88, '漏段应得到补译');
+      assert(await samplePage.locator('p b').count() === 88, '全部段落保留加粗元素');
+      for (const i of [1, 2]) {
+        assert(await samplePage.locator('p').nth(i).locator('b').textContent() === '译：formatting', '补译文字应放回对应的加粗元素');
+      }
+      await message('page:toggle');
+      damagePage = false;
+      collapsePage = true;
+      await message('page:toggle');
+      await until('合并空行后的补译', async () => {
+        const state = (await message('debug:state')).data.page;
+        return state.done === 88 && !state.translating;
+      });
+      const recovered = (await message('debug:state')).data.page.aiStats;
+      assert(recovered.failed === 0 && recovered.requests === 3, '空行合并不应触发补发');
+      const actual = await samplePage.locator('p').allTextContents();
+      assert(actual.every((text, i) => text === '译：Review paragraph ' + i + ' with 译：formatting.'), '每段译文必须写入对应原文位置');
+      await message('page:toggle');
+      collapsePage = false;
+      mergeAllRows = true;
+      await message('page:toggle');
+      await until('全部分隔符丢失后逐条补译', async () => {
+        const state = (await message('debug:state')).data.page;
+        return state.done === 88 && !state.translating;
+      }, 30000);
+      const fallback = (await message('debug:state')).data.page.aiStats;
+      assert(fallback.failed === 0 && fallback.fallback === 91, '每批共享的加粗部分只补一次');
+      const restored = await samplePage.locator('p').allTextContents();
+      assert(restored.every((text, i) => text === actual[i]), '单独补译后的文字和顺序应与正常合批结果一致');
+      await message('page:toggle');
+      mergeAllRows = false;
+      rateLimitPage = true;
+      const limitedStart = aiRequests.length;
+      await message('page:toggle');
+      await until('HTTP 429 停止发起请求', async () => {
+        const state = (await message('debug:state')).data.page;
+        return !state.translating && state.aiStats.reason.includes('限流');
+      });
+      await sleep(700);
+      assert(aiRequests.length - limitedStart <= 3, '限流时不能继续重试或发送后续批次');
+      await message('page:toggle');
+    } finally {
+      rateLimitPage = false;
+      await samplePage.close();
+      await save(settings);
+    }
   });
 
   await step('GitHub 单条发布页仅翻标题和正文，重复内容只发送一次', async () => {

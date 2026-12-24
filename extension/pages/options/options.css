@@ -247,3 +247,21 @@ kbd {
 .section > .card > .btn {
   justify-self: start;
 }
+
+.extra-models {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.extra-models .row { justify-content: space-between; }
+.model-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.model-search input { min-width: 0; width: 100%; }
+.model-list { max-height: 230px; overflow-y: auto; }
+.model-row, .model-row label { display: flex; gap: 8px; align-items: center; }
+.model-row { justify-content: space-between; padding: 6px 4px; border-radius: var(--radius-sm); }
+.model-row:hover { background: var(--bg-hover); }
+.model-row label { min-width: 0; cursor: pointer; }
+.model-row label:first-child { flex: 1; }
+.model-row label:last-child:not(:first-child) { flex: none; color: var(--text-muted); font-size: 12px; }
+.model-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

@@ -2,10 +2,10 @@
  * 整页翻译的悬浮球：翻译中显示进度，完成后收成小按钮；点开可切换显示方式、引擎，或还原原文。
  */
 
-import { BUILTIN_ENGINE, ONLINE_ENGINE } from '../../shared/settings.js';
+import { aiModels, BUILTIN_ENGINE, ONLINE_ENGINE } from '../../shared/settings.js';
 import { languageEnglishName } from '../../shared/languages.js';
 import { h } from '../../pages/common/ui.js';
-import { createShadowHost } from '../ui.js';
+import { ensureMounted, createShadowHost } from '../ui.js';
 
 const SIZE = 34;
 const POSITION_KEY = 'ui:ball';
@@ -44,7 +44,8 @@ const BALL_CSS = `
   cursor: default;
   user-select: none;
   touch-action: none;
-  max-width: 70vw;
+  max-width: 90vw;
+  white-space: nowrap;
 }
 .pill button {
   all: unset;
@@ -67,7 +68,10 @@ const BALL_CSS = `
 @keyframes lt-spin { to { transform: rotate(360deg); } }
 .menu {
   position: fixed;
-  width: 240px;
+  width: min(320px, 90vw);
+  max-height: calc(100vh - 28px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   background: #ffffff;
   color: #1d2230;
   border-radius: 12px;
@@ -145,6 +149,7 @@ export function createIndicator({ getSettings, onAction }) {
     el = node;
     el.addEventListener('pointerdown', onPointerDown);
     shadow.replaceChildren(el);
+    ensureMounted(host);
     host.style.display = 'block';
     place(pos || savedPos || defaultPos());
   }
@@ -178,18 +183,31 @@ export function createIndicator({ getSettings, onAction }) {
 
   // ---------- 各种形态 ----------
 
-  function showProgress(done, total) {
-    if (el?.classList.contains('pill')) {
-      el.lastChild.textContent = total ? `${done} / ${total}` : '准备中…';
+  function details(stats) {
+    return stats ? '\nAI 请求 ' + stats.requests + ' 次（含重试 ' + stats.retries + ' 次），进行中 ' + stats.active +
+      '\n原文 ' + stats.chars + ' 字符，缓存复用 ' + stats.cached + ' 段，失败保留原文 ' + stats.failed + ' 段' + (stats.fallback ? '\n无法对齐，转为逐条补译 ' + stats.fallback + ' 条' : '') + (stats.reason ? '\n' + stats.reason : '') : '';
+  }
+
+  function showProgress(done, total, stats) {
+    const label = stats ? 'AI · ' + done + '/' + total + ' 段 · ' + stats.requests + ' 次请求'
+      : total ? done + ' / ' + total : '准备中…';
+    const title = '点击切换翻译引擎或还原原文' + details(stats);
+    if (el?.querySelector('.spin')) {
+      el.lastChild.textContent = label;
+      el.title = title;
       return;
     }
     closeMenu();
-    mount(h('div', { class: 'pill', title: '轻译正在翻译这个页面' }, h('span', { class: 'spin' }), total ? `${done} / ${total}` : '准备中…'));
+    mount(h('button', {
+      type: 'button', class: 'pill', title, 'aria-haspopup': 'menu',
+      style: { cursor: 'pointer', border: 'none', minWidth: stats ? '185px' : '' },
+      onclick: () => !suppressClick && openMenu(),
+    }, h('span', { class: 'spin' }), label));
   }
 
-  function showIdle(done) {
+  function showIdle(done, stats) {
     closeMenu();
-    const ball = h('div', { class: 'ball', title: `轻译：已翻译 ${done} 段。点击切换显示方式或还原原文` });
+    const ball = h('div', { class: 'ball', title: '轻译已处理 ' + done + ' 段。点击切换显示方式或还原原文' + details(stats) });
     ball.innerHTML = ICON;
     ball.addEventListener('click', () => !suppressClick && openMenu());
     mount(ball);
@@ -266,7 +284,7 @@ export function createIndicator({ getSettings, onAction }) {
         h('div', { class: 'label' }, '翻译引擎'),
         option('必应在线翻译（免费）', settings.page.engine === ONLINE_ENGINE, () => onAction('engine', ONLINE_ENGINE)),
         option('Chrome 内置翻译', settings.page.engine === BUILTIN_ENGINE, () => onAction('engine', BUILTIN_ENGINE)),
-        ...settings.ai.profiles.map((p) => option(`AI · ${p.name}`, settings.page.engine === p.id, () => onAction('engine', p.id))),
+        ...aiModels(settings).map((p) => option(`AI · ${p.name}（${p.model}）`, settings.page.engine === p.id, () => onAction('engine', p.id))),
       ),
       h('div', { class: 'group' }, option('显示原文（还原）', false, () => onAction('restore', '')), option('设置…', false, () => onAction('settings', ''))),
     );

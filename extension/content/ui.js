@@ -37,6 +37,11 @@ export function createShadowHost(tag = 'div', style = {}, css = '') {
   return { host, shadow };
 }
 
+/** X 等网站初始化时会移除 html 下的扩展节点。显示前重新挂载，保留原有事件和状态。 */
+export function ensureMounted(host) {
+  if (!host.isConnected) document.documentElement.appendChild(host);
+}
+
 /** 给 Shadow DOM 追加样式。 */
 export function addStyles(shadow, css) {
   shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, sheetFor(css)];

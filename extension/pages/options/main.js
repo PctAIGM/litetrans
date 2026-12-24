@@ -116,7 +116,7 @@ app.appendChild(
     h(
       'div',
       { class: 'card' },
-      h('p', { class: 'muted', style: { margin: 0 } }, 'OpenAI 兼容接口：填接口地址和密钥，点“读取模型”就能从列表里选模型，不用手填。密钥只保存在本机浏览器里，不会同步。'),
+      h('p', { class: 'muted', style: { margin: 0 } }, '每个服务商只需填写一次接口地址和密钥。读取模型后可勾选多个模型，在翻译时直接切换。密钥只保存在本机。'),
       profileList,
       h(
         'div',
@@ -127,12 +127,12 @@ app.appendChild(
             class: 'btn',
             type: 'button',
             onclick: () => {
-              profiles.push(createProfile({ name: `模型 ${profiles.length + 1}` }));
+              profiles.push(createProfile({ name: `服务商 ${profiles.length + 1}` }));
               save({ ai: { profiles } });
               renderProfiles();
             },
           },
-          '＋ 添加模型',
+          '＋ 添加服务商',
         ),
         h(
           'details',
@@ -161,7 +161,9 @@ async function fetchModels(profile, { quiet = false, button, result }) {
     result.className = 'result muted';
   }
   try {
+    const { baseUrl, apiKey } = profile;
     const res = await send(MSG.AI_MODELS, { profile });
+    if (!profiles.includes(profile) || baseUrl !== profile.baseUrl || apiKey !== profile.apiKey) return;
     const list = document.getElementById(`models-${profile.id}`);
     if (list) list.replaceChildren(...res.models.map((id) => h('option', { value: id })));
     profile.models = res.models;
@@ -171,7 +173,8 @@ async function fetchModels(profile, { quiet = false, button, result }) {
       if (input) input.value = profile.model;
       saveProfiles.flush();
     }
-    result.textContent = `已读取 ${res.models.length} 个模型${profile.model ? `，当前：${profile.model}` : ''}。点模型名输入框可以从列表里选`;
+    list?.dispatchEvent(new Event('models-loaded'));
+    result.textContent = '已读取 ' + res.models.length + ' 个模型，可在下方勾选。';
     result.className = 'result ok';
   } catch (err) {
     if (!quiet) {
@@ -189,6 +192,78 @@ function renderProfiles() {
     profileList.appendChild(h('p', { class: 'faint', style: { margin: '6px 0' } }, '还没有添加模型。默认的必应在线翻译不需要 AI；想要更好的译文再加，AI 模型是可选的。'));
   }
   profiles.forEach((profile, index) => profileList.appendChild(renderProfile(profile, index)));
+}
+
+/** 服务商返回的完整目录仅用于搜索，只有明确启用的模型写入本地设置。 */
+function modelPicker(profile, datalist) {
+  const rows = h('div', { class: 'model-list' });
+  const count = h('span', { class: 'muted' });
+  const search = h('input', {
+    type: 'search', placeholder: '搜索模型或输入完整模型 ID', 'aria-label': '搜索或添加模型',
+    oninput: () => paint(),
+    onkeydown: event => {
+      if (event.key === 'Enter' && !event.isComposing) {
+        event.preventDefault();
+        if (!add.disabled) add.click();
+      }
+    },
+  });
+  const add = h('button', { type: 'button', class: 'btn btn-sm', onclick: () => {
+    const model = search.value.trim();
+    if (!model || selected(model)) return;
+    enable(model);
+    search.value = '';
+    paint();
+  } }, '添加此模型');
+  const selected = model => profile.model.trim() === model || profile.extraModels.some(entry => entry.model === model);
+  function enable(model) {
+    if (!profile.model.trim()) {
+      profile.model = model;
+      const input = /** @type {HTMLInputElement} */ (document.getElementById('model-' + profile.id));
+      input.value = model;
+    } else {
+      profile.extraModels.push({ model, supportsVision: false });
+    }
+    saveProfiles.flush();
+  }
+  function paint() {
+    const primary = profile.model.trim();
+    const query = search.value.trim();
+    const enabled = new Map(profile.extraModels.map(entry => [entry.model, entry]));
+    enabled.delete(primary);
+    const all = new Set([...(profile.models || []), ...enabled.keys()]);
+    all.delete(primary);
+    count.textContent = '已启用 ' + (enabled.size + Number(Boolean(primary))) + ' 个模型';
+    add.disabled = !query || selected(query);
+    const filtered = [...all].filter(model => model.toLowerCase().includes(query.toLowerCase()));
+    const children = filtered.map(model => {
+      const entry = enabled.get(model);
+      return h('div', { class: 'model-row' },
+        h('label', {}, h('input', { type: 'checkbox', checked: Boolean(entry), onchange: event => {
+          if (event.target.checked) enable(model);
+          else {
+            profile.extraModels = profile.extraModels.filter(item => item.model !== model);
+            saveProfiles.flush();
+          }
+          paint();
+        } }), h('span', { title: model }, model)),
+        entry && h('label', {}, h('input', {
+          type: 'checkbox', checked: entry.supportsVision, 'aria-label': model + ' 支持图片输入',
+          onchange: event => {
+            entry.supportsVision = event.target.checked;
+            saveProfiles.flush();
+          },
+        }), '支持图片'),
+      );
+    });
+    rows.replaceChildren(...(children.length ? children : [h('div', { class: 'faint' },
+      query ? (selected(query) ? '该模型已启用' : '没有匹配项，可直接添加输入的模型 ID。') : '点击「读取模型」获取列表，也可以手动添加模型 ID。')]));
+  }
+  datalist.addEventListener('models-loaded', paint);
+  paint();
+  return h('div', { class: 'extra-models' },
+    h('div', { class: 'row' }, h('strong', {}, '更多模型'), count),
+    h('div', { class: 'model-search' }, search, add), rows);
 }
 
 function renderProfile(profile, index) {
@@ -209,6 +284,9 @@ function renderProfile(profile, index) {
     value: profile[key] ?? '',
     oninput: (event) => {
       profile[key] = event.target.value;
+      profile.models = [];
+      datalist.replaceChildren();
+      datalist.dispatchEvent(new Event('models-loaded'));
       saveProfiles();
       autoFetch();
     },
@@ -271,7 +349,11 @@ function renderProfile(profile, index) {
       'div',
       { class: 'grid' },
       h('div', { class: 'full' }, field('接口地址', h('input', { type: 'text', placeholder: 'https://api.example.com/v1', ...autoBind('baseUrl') }))),
-      field('模型名', h('input', { type: 'text', id: `model-${profile.id}`, list: `models-${profile.id}`, placeholder: '点“读取模型”后从列表里选，或手动填写', ...bind('model') }), datalist),
+      field('主模型', h('input', { type: 'text', id: `model-${profile.id}`, list: `models-${profile.id}`, placeholder: '点“读取模型”后从列表里选，或手动填写', ...bind('model'), onchange: () => {
+        profile.extraModels = profile.extraModels.filter(entry => entry.model !== profile.model.trim());
+        datalist.dispatchEvent(new Event('models-loaded'));
+        saveProfiles.flush();
+      } }), datalist),
       field(
         '温度（留空用模型默认）',
         h('input', {
@@ -310,6 +392,7 @@ function renderProfile(profile, index) {
       ),
     ),
     result,
+    modelPicker(profile, datalist),
   );
 }
 

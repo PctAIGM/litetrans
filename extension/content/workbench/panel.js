@@ -5,7 +5,7 @@
  * 放进哪个 Shadow DOM、怎么定位和拖动由调用方决定。样式自带（PANEL_CSS），不受页面样式影响。
  */
 
-import { resolveEngine, updateSettings } from '../../shared/settings.js';
+import { aiModels, resolveEngine, updateSettings } from '../../shared/settings.js';
 import { createTranslator, isBuiltinSupported } from '../../shared/translate.js';
 import { languageLabel } from '../../shared/languages.js';
 import { MSG, send } from '../../shared/messages.js';
@@ -321,9 +321,10 @@ export function createWorkbenchPanel(root, { getSettings, ocr, speak, stopSpeaki
 
   function paintSelects() {
     const settings = getSettings();
-    engineId ||= settings.workbench.engine;
+    const engines = engineOptions(settings, { builtinSupported: isBuiltinSupported() });
+    if (!engines.some(option => option.value === engineId)) engineId = settings.workbench.engine;
     targetId ||= settings.targetLanguage;
-    fillSelect(engineSelect, engineOptions(settings, { builtinSupported: isBuiltinSupported() }), engineId, async (value) => {
+    fillSelect(engineSelect, engines, engineId, async (value) => {
       if (value === engineId) return;
       engineId = value;
       // 切换立即生效，不等待设置写入，也不拿尚未识别完的图片文字翻译。
@@ -459,7 +460,8 @@ export function createWorkbenchPanel(root, { getSettings, ocr, speak, stopSpeaki
     const settings = getSettings();
     const { ocr } = settings;
     const wanted = preferred || (ocr.engine === 'ai' ? ocr.profileId : '');
-    return settings.ai.profiles.find((p) => p.id === wanted && p.supportsVision) || settings.ai.profiles.find((p) => p.supportsVision) || null;
+    const models = aiModels(settings);
+    return models.find((p) => p.id === wanted && p.supportsVision) || models.find((p) => p.supportsVision) || null;
   }
 
   function showShot(image, sourceTab) {
