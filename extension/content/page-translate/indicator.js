@@ -156,6 +156,9 @@ export function createIndicator({ getSettings, onAction }) {
 
   function onPointerDown(event) {
     if (event.button !== 0 || !el) return;
+    // 按在提示条里的按钮上时不抓指针：抓了的话 click 会发给提示条本身，按钮就收不到
+    const button = /** @type {Element | null} */ (/** @type {Element} */ (event.target)?.closest?.('button'));
+    if (button && button !== el) return;
     const box = el.getBoundingClientRect();
     drag = { x: event.clientX - box.left, y: event.clientY - box.top, moved: false, startX: event.clientX, startY: event.clientY };
     el.setPointerCapture?.(event.pointerId);

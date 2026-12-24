@@ -1,5 +1,5 @@
 /**
- * 后台 Service Worker：代理请求、AI 流式任务、右键菜单、快捷键、截图、打开工作台。
+ * 后台 Service Worker：代理请求、AI 流式任务、右键菜单、快捷键、截图、打开工作台、设置同步。
  *
  * Chrome 内置翻译不在这里跑（Service Worker 里没有那个 API），由页面 / 内容脚本自己调用；
  * 这里只处理需要密钥或需要绕过页面跨域限制的事。
@@ -15,6 +15,7 @@ import { normalizeLanguageTag } from '../shared/languages.js';
 import { chunkText, separatorAfter } from '../shared/text.js';
 import { openWorkbenchTab } from './workbench.js';
 import { translateImage } from './image.js';
+import { createSettingsSync } from './settings-sync.js';
 
 const MENU = { quick: 'lt-quick', lookup: 'lt-lookup', translate: 'lt-translate', workbench: 'lt-workbench', page: 'lt-page', image: 'lt-image', screenshot: 'lt-screenshot' };
 /** 必应网页翻译单次输入有长度上限，长文本按这个长度分块 */
@@ -368,6 +369,15 @@ async function* runBing(type, payload, target, signal) {
     if (i < chunks.length - 1) yield { type: 'delta', text: separatorAfter(chunks[i]) || '\n\n' };
   }
 }
+
+// ---------- 设置同步 ----------
+
+// 登录同一个 Chrome 账号并开启同步的电脑之间保持设置一致；规则见 settings-sync.js
+createSettingsSync({
+  local: chrome.storage.local,
+  sync: chrome.storage.sync,
+  subscribe: (listener) => chrome.storage.onChanged.addListener(listener),
+});
 
 // ---------- 启动 ----------
 

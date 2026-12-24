@@ -78,8 +78,10 @@ document.getElementById('top').append(
         class: 'btn btn-sm',
         type: 'button',
         onclick: async () => {
-          if (!confirm('确定把所有设置恢复为默认值吗？（已保存的 API 密钥也会被清除）')) return;
+          if (!confirm('确定把所有设置恢复为默认值吗？（已保存的 API 密钥也会被清除，并同步到其他电脑）')) return;
           await chrome.storage.local.clear();
+          // 写回一份默认值：开着 Chrome 同步时，其他电脑也跟着恢复
+          await updateSettings({});
           location.reload();
         },
       },
@@ -96,6 +98,7 @@ app.appendChild(
     h(
       'div',
       { class: 'card' },
+      h('p', { class: 'muted', style: { margin: 0 } }, '开着 Chrome 同步时，设置（含 API 密钥）会同步到登录同一个账号的其他电脑，哪边后改以哪边为准；查词缓存、面板位置这些本机状态不参与。不想同步，在 Chrome 里关掉同步即可。'),
       field('目标语言', select(languageOptions(), settings.targetLanguage, (value) => save({ targetLanguage: value })), '查词释义、翻译默认翻成这种语言'),
       field(
         '原文已是目标语言时改译成',
@@ -116,7 +119,7 @@ app.appendChild(
     h(
       'div',
       { class: 'card' },
-      h('p', { class: 'muted', style: { margin: 0 } }, '每个服务商只需填写一次接口地址和密钥。读取模型后可勾选多个模型，在翻译时直接切换。密钥只保存在本机。'),
+      h('p', { class: 'muted', style: { margin: 0 } }, '每个服务商只需填写一次接口地址和密钥。读取模型后可勾选多个模型，在翻译时直接切换。密钥跟着设置走：开着 Chrome 同步时，会同步到登录同一个账号的其他电脑。'),
       profileList,
       h(
         'div',
@@ -374,7 +377,7 @@ function renderProfile(profile, index) {
         field(
           'API 密钥',
           h('input', { type: 'password', placeholder: 'sk-…（本地 Ollama 可以留空）', autocomplete: 'off', ...autoBind('apiKey') }),
-          '只保存在本机（chrome.storage.local）',
+          '存在浏览器的扩展存储里；开着 Chrome 同步时会随设置同步到同一账号的其他电脑',
         ),
       ),
       h(

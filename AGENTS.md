@@ -7,6 +7,7 @@
 
 - 点击扩展图标打开查词框，框内的翻译面板按钮打开或复用独立标签页。面板快捷键只开关页内浮窗，旧页面缺少脚本时自动补载。
 - 词典查询和发音请求不携带登录 Cookie。API 密钥留在扩展后台，不传给网页或内容脚本。
+- 设置（含 API 密钥）经 `chrome.storage.sync` 在登录同一 Chrome 账号的设备间同步：`chrome.storage.local` 是唯一读写入口，后台只做镜像和采纳。`manifest.json` 的 `key` 固定扩展 ID，改动它会让各设备的数据对不上。
 - 整页翻译时，滚动不取消在途请求，同一轮复用相同原文的请求和译文。
 - OCR 默认本地运行。通过 `npm run vendor:ocr` 更新 `extension/vendor/tesseract/`，避免手改生成文件。
 

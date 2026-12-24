@@ -11,7 +11,9 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { packSettings, unpackSettings } from '../extension/background/settings-sync.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extensionPath = path.join(root, 'extension');
@@ -377,6 +379,11 @@ try {
     }
     const w = await sw();
     extensionId = new URL(w.url()).host;
+    // 扩展 ID 由 manifest 里的 key 固定：各台电脑上一样，设置才能经 Chrome 同步对上
+    const { key } = JSON.parse(await readFile(path.join(extensionPath, 'manifest.json'), 'utf8'));
+    const pinned = createHash('sha256').update(Buffer.from(key, 'base64')).digest('hex').slice(0, 32)
+      .replace(/[0-9a-f]/g, (digit) => String.fromCharCode(97 + parseInt(digit, 16)));
+    assert(extensionId === pinned, `扩展 ID 应当由 manifest.key 固定：实际 ${extensionId}，按 key 应为 ${pinned}`);
     const manifest = await w.evaluate(() => chrome.runtime.getManifest());
     assert(manifest.name === '轻译 LiteTrans', `扩展名不对：${manifest.name}`);
     const commands = await w.evaluate(() => chrome.commands.getAll());
@@ -839,6 +846,40 @@ try {
     }
     assert(/不支持|语言包|引擎/.test(state.indicatorText), `内置引擎失败时应当有提示，实际：${state.indicatorText}`);
     await article.screenshot({ path: path.join(shotsDir, 'builtin-error.png') });
+  });
+
+  await step('内置翻译缺语言包时：提示条上的按钮能点，点「改用必应在线翻译」就换在线引擎翻译', async () => {
+    assert(/下载语言包/.test((await snapshot()).indicatorText), '这一步要接着上一步的提示条来测');
+    // 提示条在闭合 Shadow DOM 里：用 CDP 找到按钮的位置，再发真实的鼠标点击
+    const session = await context.newCDPSession(article);
+    try {
+      const { root } = await session.send('DOM.getDocument', { depth: -1, pierce: true });
+      /** @param {any} node */
+      const findButton = (node) => {
+        if (node?.nodeName === 'BUTTON' && (node.children || []).some((child) => child.nodeValue === '改用必应在线翻译')) return node;
+        for (const key of ['children', 'shadowRoots']) {
+          for (const child of node?.[key] || []) {
+            const hit = findButton(child);
+            if (hit) return hit;
+          }
+        }
+        return null;
+      };
+      const button = findButton(root);
+      assert(button, '没找到提示条上的「改用必应在线翻译」按钮');
+      const { model } = await session.send('DOM.getBoxModel', { backendNodeId: button.backendNodeId });
+      const c = model.content;
+      const bingBefore = bingCalls.length;
+      await article.mouse.click((c[0] + c[2]) / 2, (c[1] + c[5]) / 2);
+      await waitPageDone(12);
+      const state = await snapshot();
+      assert(state.page.active && state.page.done >= 12, `点了「改用必应在线翻译」后应当开始翻译：${JSON.stringify(state.page)}`);
+      assert(bingCalls.length > bingBefore, '应当改用必应在线翻译发请求');
+      await toTab('page:toggle');
+      assert((await snapshot()).translatedNodes === 0, '还原后不该有残留译文');
+    } finally {
+      await session.detach();
+    }
   });
 
   await step('右键翻译图片：读取网页 blob 图片，独立页直接识别翻译，跨域原图复用同一页', async () => {
@@ -1533,6 +1574,31 @@ try {
       slowPageResponse = undefined;
       await list.close();
     }
+  });
+
+  await step('设置同步：本机改动镜像到 chrome.storage.sync，sync 里的改动写回本机', async () => {
+    const w = await sw();
+    const original = await storedSettings();
+    const both = () => w.evaluate(() => Promise.all([chrome.storage.local.get('settings'), chrome.storage.sync.get(null)]));
+    /** sync 里的设置和本次打包的 id（后台每推一次换一个 id） */
+    const remote = async () => {
+      const [, data] = await both();
+      return { settings: unpackSettings(data), id: data['settings#0']?.id };
+    };
+    // 前面的步骤改过设置：后台已经把本机的设置镜像过去了
+    await until('本机设置镜像到 sync', async () => JSON.stringify((await remote()).settings) === JSON.stringify(original));
+    // 直接往 sync 里写，相当于另一台电脑推过来一份改动
+    const [, data] = await both();
+    const fromOther = { ...original, selection: { ...original.selection, maxChars: (original.selection.maxChars % 400) + 100 } };
+    const pushed = packSettings(JSON.stringify(fromOther), data);
+    await w.evaluate((items) => chrome.storage.sync.set(items), pushed);
+    await until('采纳其他设备的改动', async () => (await storedSettings()).selection.maxChars === fromOther.selection.maxChars);
+    await sleep(500);
+    assert((await remote()).id === pushed['settings#0'].id, '采纳之后不该再往回推');
+    // 本机再改一次：又镜像过去（这里顺便恢复成原来的设置）
+    await w.evaluate((settings) => chrome.storage.local.set({ settings }), original);
+    await until('本机改动镜像到 sync', async () => JSON.stringify((await remote()).settings) === JSON.stringify(original));
+    assert(JSON.stringify(await storedSettings()) === JSON.stringify(original), '本机设置应当和原来一样');
   });
 
   await step('全程没有未捕获异常', async () => {

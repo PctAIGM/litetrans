@@ -4,6 +4,7 @@
   "short_name": "轻译",
   "version": "0.2.0",
   "description": "查词、翻译面板、整页翻译、图片翻译、截图翻译。默认用必应在线翻译和本地文字识别，不用配置；可选 Chrome 内置翻译与自定义 AI 模型。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxOETRP9H1WOvbmNhPZvLSVekeWj/7BFVm3dXzYPqcPzB67M6fX0T3NCYn0CB+DPX0IwBGivtPhZbhOL1HESOWcVTdkp5DGiYgpUkpKbj+ElwqcAvTyO6hUywrM+NltNQ3d96i1CMI6MEyl55xCyGvyUqNADmT37yua0kC4xuyD4DtX4ya2Czya93O6+6jcnwOKwZWFhbkHsT+wnfHEJvkRP7o4d4CKhbnetpn9KLrmBsFWF3W4fbHxkgA+wGlJ/mBvxtu1z69A2E/uIKnHe5yU6Umr5nY4FLV3npUqTvsb0JSTODOn6YRMATFT+GpifzrUtoACADBA6U1KtA33JiXwIDAQAB",
   "minimum_chrome_version": "138",
   "permissions": ["storage", "contextMenus", "tabs", "scripting", "notifications", "offscreen"],
   "host_permissions": ["<all_urls>"],

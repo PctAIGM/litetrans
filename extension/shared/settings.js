@@ -1,7 +1,8 @@
 /**
  * 设置：默认值、校验合并、读写与变更订阅。
  *
- * 全部设置存在 chrome.storage.local 的单个键里（含 API 密钥，所以不用 sync）。
+ * 全部设置存在 chrome.storage.local 的单个键里（含 API 密钥），这里是唯一的读写入口；
+ * 跨设备同步由后台另做一份镜像（见 background/settings-sync.js）。
  * `mergeSettings` 是纯函数，可在 Node 里单测。
  */
 
