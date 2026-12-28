@@ -9,6 +9,7 @@
 - 词典查询和发音请求不携带登录 Cookie。API 密钥留在扩展后台，不传给网页或内容脚本。
 - 设置（含 API 密钥）经 `chrome.storage.sync` 在登录同一 Chrome 账号的设备间同步：`chrome.storage.local` 是唯一读写入口，后台只做镜像和采纳。`manifest.json` 的 `key` 固定扩展 ID，改动它会让各设备的数据对不上。
 - 整页翻译时，滚动不取消在途请求，同一轮复用相同原文的请求和译文。
+- 生词本只记词典查到且结果已显示的单词，存在 `chrome.storage.local`，不参与同步。写入一律经后台排队（`shared/vocab.js`），页面和内容脚本不要直接改这个键，否则并发查词会丢计数。
 - OCR 默认本地运行。通过 `npm run vendor:ocr` 更新 `extension/vendor/tesseract/`，避免手改生成文件。
 
 ## 验证

@@ -1,6 +1,7 @@
 /**
  * 快速查词窗口：输入框查词（单词查词典：释义、音标、点击发音；句子直接给译文），
- * 另有「翻译面板」入口（在独立标签页打开，翻译长文本 / 截图）和设置入口。其余设置都在设置页。
+ * 输入框为空时显示生词本（查过的单词，查得多的在前）；另有「翻译面板」入口（在独立标签页打开，
+ * 翻译长文本 / 截图）和设置入口。其余设置都在设置页。
  */
 
 import { BUILTIN_ENGINE, getSettings, onSettingsChange } from '../../shared/settings.js';
@@ -11,6 +12,7 @@ import { dictionaryTerm, isSingleWord } from '../../shared/text.js';
 import { languageLabel } from '../../shared/languages.js';
 import { BuiltinError, createTranslator, isBuiltinSupported } from '../../shared/translate.js';
 import { MSG, isTranslatableUrl, send, sendToTab } from '../../shared/messages.js';
+import { VOCAB_KEY, createVocabBook, recordLookup } from '../../shared/vocab.js';
 import { debounce, h } from '../common/ui.js';
 import { createTts } from '../../content/tts.js';
 
@@ -28,6 +30,8 @@ onSettingsChange((next) => {
 const tts = createTts({ preferHumanAudio: () => settings.dictionary.preferHumanAudio });
 /** 查过的词短期内不重复请求 */
 const cache = createLookupCache({ storage: chrome.storage.local });
+/** 查过的单词和次数，输入框为空时列出来 */
+const vocab = createVocabBook({ storage: chrome.storage.local });
 
 const input = /** @type {HTMLInputElement} */ (document.getElementById('query'));
 const clearButton = /** @type {HTMLButtonElement} */ (document.getElementById('clear'));
@@ -39,6 +43,8 @@ document.head.appendChild(h('style', {}, ENTRY_CSS));
 /** 每次查询递增；异步结果回来时对不上就丢弃 */
 let token = 0;
 let searched = false;
+/** 结果区现在是不是生词本清单（是的话重画时保留滚动位置） */
+let showingVocab = false;
 /** @type {AbortController | null} */
 let aborter = null;
 
@@ -68,7 +74,10 @@ async function lookup(word, my) {
       if (entry.found) paint();
     },
   });
-  if (my === token && !merged.found) result.replaceChildren(renderEmpty(merged));
+  if (my !== token) return;
+  // 结果显示出来了才算查过一次：记进生词本（没查到的不记）
+  if (merged.found) void recordLookup(merged);
+  if (!merged.found) result.replaceChildren(renderEmpty(merged));
 }
 
 function order(sourceId) {
@@ -146,7 +155,8 @@ async function search(raw, { forceTranslate = false, engineId = '' } = {}) {
   aborter = null;
   tts.stop();
   result.replaceChildren();
-  if (!text) return;
+  showingVocab = false;
+  if (!text) return renderVocab(my);
   searched = true;
   if (isSingleWord(text) && !forceTranslate && !engineId) await lookup(dictionaryTerm(text), my);
   else await translate(text, my, engineId);
@@ -162,6 +172,80 @@ function clear() {
   void search('');
   input.focus();
 }
+
+// ---------- 生词本 ----------
+
+/** 输入框为空时显示生词本：查得多的在前，点单词再查一次。 */
+async function renderVocab(my = token) {
+  const items = await vocab.list();
+  // 读清单期间用户已经开始输入、或有了结果：不盖掉
+  if (my !== token || input.value.trim()) return;
+  const scrollTop = showingVocab ? result.querySelector('.vocab-list')?.scrollTop || 0 : 0;
+  showingVocab = true;
+  if (!items.length) {
+    result.replaceChildren(h('div', { class: 'vocab-empty faint' }, '词典查到的单词会自动记进生词本，查得多的排在前面'));
+    return;
+  }
+  const list = h('ol', { class: 'vocab-list', 'aria-label': '生词本' });
+  for (const [word, item] of items) {
+    list.append(
+      h(
+        'li',
+        { class: 'vocab-row' },
+        h(
+          'button',
+          {
+            class: 'vocab-word',
+            type: 'button',
+            title: '再查一次',
+            onclick: () => {
+              input.value = word;
+              paintClear();
+              void search(word);
+            },
+          },
+          h('span', { class: 'vocab-term' }, word),
+          item.gloss ? h('span', { class: 'vocab-gloss', title: item.gloss }, item.gloss) : null,
+        ),
+        h('span', { class: 'vocab-count', title: `查过 ${item.count} 次` }, `${item.count} 次`),
+        h(
+          'button',
+          { class: 'vocab-remove', type: 'button', title: '从生词本移除', 'aria-label': `移除 ${word}`, onclick: () => void mutateVocab(MSG.VOCAB_REMOVE, { word }) },
+          '×',
+        ),
+      ),
+    );
+  }
+  result.replaceChildren(
+    h(
+      'section',
+      { class: 'vocab', 'aria-label': '生词本' },
+      h('div', { class: 'vocab-head' }, h('span', { class: 'faint' }, `生词本 · ${items.length} 个单词`), h('button', { class: 'vocab-clear', type: 'button', onclick: clearVocab }, '清空')),
+      list,
+    ),
+  );
+  list.scrollTop = scrollTop;
+}
+
+/** 生词本的改动都交给后台（和查词时的记录排在一起，不会互相覆盖），写完重画清单。 */
+async function mutateVocab(type, payload = {}) {
+  try {
+    await send(type, payload);
+  } catch (err) {
+    if (!input.value.trim()) result.replaceChildren(h('div', { class: 'error', role: 'alert' }, `生词本没有更新：${err.message}`));
+    return;
+  }
+  if (!input.value.trim()) void renderVocab();
+}
+
+function clearVocab() {
+  if (confirm('清空生词本？查过的单词和次数都会删掉。')) void mutateVocab(MSG.VOCAB_CLEAR);
+}
+
+// 别处（网页里划词、右键查词）记了单词，开着的清单跟着变
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[VOCAB_KEY] && !input.value.trim()) void renderVocab();
+});
 
 // ---------- 页面选区 ----------
 
@@ -207,6 +291,8 @@ document.getElementById('open-workbench')?.addEventListener('click', () => {
 });
 
 input.focus();
+// 输入框为空：先摆上生词本（下面若带入选区并查询，会替换掉它）
+void renderVocab();
 pageSelection = await selectionFromPage();
 // 用户已经开始输入就不打扰
 if (pageSelection && !searched && !input.value) {

@@ -16,12 +16,15 @@ import { chunkText, separatorAfter } from '../shared/text.js';
 import { openWorkbenchTab } from './workbench.js';
 import { translateImage } from './image.js';
 import { createSettingsSync } from './settings-sync.js';
+import { createVocabBook } from '../shared/vocab.js';
 
 const MENU = { quick: 'lt-quick', lookup: 'lt-lookup', translate: 'lt-translate', workbench: 'lt-workbench', page: 'lt-page', image: 'lt-image', screenshot: 'lt-screenshot' };
 /** 必应网页翻译单次输入有长度上限，长文本按这个长度分块 */
 const BING_CHUNK_CHARS = 800;
 /** 必应翻译器：会话参数在内部缓存，整个后台共用一个 */
 const bing = createBingTranslator();
+/** 生词本：写入统一在这里排队，弹窗和多个网页同时查完也不会丢计数 */
+const vocab = createVocabBook({ storage: chrome.storage.local });
 
 /** 最近连接失败过的域名 → 冷却截止时间，避免每次查词都要等它超时。 */
 const cooldown = new Map();
@@ -283,6 +286,15 @@ async function handle(type, payload, sender) {
       return testProfile(payload.profile);
     case MSG.AI_MODELS:
       return listModels(payload.profile);
+    case MSG.VOCAB_RECORD:
+      await vocab.record(payload.word, payload.gloss);
+      return null;
+    case MSG.VOCAB_REMOVE:
+      await vocab.remove(payload.word);
+      return null;
+    case MSG.VOCAB_CLEAR:
+      await vocab.clear();
+      return null;
     default:
       throw new Error(`未知的消息类型：${type}`);
   }

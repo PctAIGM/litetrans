@@ -98,7 +98,7 @@ app.appendChild(
     h(
       'div',
       { class: 'card' },
-      h('p', { class: 'muted', style: { margin: 0 } }, '开着 Chrome 同步时，设置（含 API 密钥）会同步到登录同一个账号的其他电脑，哪边后改以哪边为准；查词缓存、面板位置这些本机状态不参与。不想同步，在 Chrome 里关掉同步即可。'),
+      h('p', { class: 'muted', style: { margin: 0 } }, '开着 Chrome 同步时，设置（含 API 密钥）会同步到登录同一个账号的其他电脑，哪边后改以哪边为准；查词缓存、生词本、面板位置这些本机状态不参与。不想同步，在 Chrome 里关掉同步即可。'),
       field('目标语言', select(languageOptions(), settings.targetLanguage, (value) => save({ targetLanguage: value })), '查词释义、翻译默认翻成这种语言'),
       field(
         '原文已是目标语言时改译成',

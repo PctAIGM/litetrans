@@ -1157,19 +1157,30 @@ try {
 
   await step('弹窗：输入框 + 翻译面板 / 设置入口；单词查多家词典（折叠对比），句子用在线引擎给译文；面板在独立页打开', async () => {
     const popup = await context.newPage();
+    // 生词本「清空」会弹确认框
+    popup.on('dialog', (dialog) => void dialog.accept());
     await popup.goto(`chrome-extension://${extensionId}/pages/popup/index.html`);
     const query = popup.locator('#query');
     await query.waitFor();
-    // 打开时只有输入框和两个入口按钮，没有别的内容
-    assert((await popup.locator('#result').textContent()) === '', '弹窗初始状态结果区应当为空');
+    // 打开时只有输入框和两个入口按钮；输入框为空，下面是生词本：前面几步在网页里查过 3 次 hello
+    assert((await query.inputValue()) === '', '弹窗初始输入框应当为空');
     assert((await popup.locator('#clear').isHidden()), '空输入框旁边不该有清空按钮');
-    assert((await popup.locator('button:visible').count()) === 2, `可见按钮应当只有翻译面板和设置两个，实际 ${await popup.locator('button:visible').count()}`);
+    assert((await popup.locator('.search button:visible').count()) === 2, `输入框旁可见的按钮应当只有翻译面板和设置两个，实际 ${await popup.locator('.search button:visible').count()}`);
     assert((await popup.locator('#open-settings').isVisible()), '弹窗应当有设置入口');
     assert((await popup.locator('#open-settings').getAttribute('title')) === '设置', '设置入口应当有提示文字');
     assert((await popup.locator('#open-workbench').isVisible()), '弹窗应当有翻译面板入口');
     assert(/翻译面板/.test((await popup.locator('#open-workbench').getAttribute('title')) || ''), '翻译面板入口应当有提示文字');
+    const vocabRow = popup.locator('.vocab-row');
+    const vocabOf = () => sw().then((w) => w.evaluate(() => chrome.storage.local.get('vocab'))).then((s) => s.vocab);
+    await vocabRow.first().waitFor({ timeout: 5000 });
+    const vocabText = await popup.locator('.vocab').textContent();
+    assert(/生词本 · 1 个单词/.test(vocabText) && /hello/.test(vocabText), `生词本应当只有网页里查过的 hello：${vocabText}`);
+    // 查过 3 次（划词按钮、右键路径、带标点的右键查词）；没查到的「zzzz unknown」和快速翻译不记
+    assert((await vocabRow.count()) === 1 && (await vocabRow.first().locator('.vocab-term').textContent()) === 'hello', '生词本第一行应当是 hello');
+    assert((await vocabRow.first().locator('.vocab-count').textContent()) === '3 次', `hello 应当查过 3 次：${await popup.locator('.vocab').textContent()}`);
+    assert(/你好/.test((await vocabRow.first().locator('.vocab-gloss').textContent()) || ''), '生词本应当带释义预览');
 
-    // 停止输入后自动查询
+    // 停止输入后自动查询；查完一次，生词本里的次数加一
     await query.pressSequentially('hello', { delay: 40 });
     await popup.locator('.lt-word', { hasText: 'hello' }).waitFor({ timeout: 20000 });
     await until('各词典都渲染', async () => {
@@ -1182,9 +1193,39 @@ try {
     // 第一个词典展开，其余折叠
     assert((await popup.locator('#result details.lt-src').count()) >= 1, '后面的词典应当折叠起来');
     assert((await popup.locator('#result section.lt-src').count()) === 1, '应当只有第一个词典展开');
+    assert((await vocabRow.count()) === 0, '显示查词结果时不该同时显示生词本');
     await popup.screenshot({ path: path.join(shotsDir, 'popup-word.png') });
 
-    // 句子：回车立即查询，走在线引擎，方向自动判断
+    // Esc 清空输入框：回到生词本，hello 变成 4 次
+    await query.press('Escape');
+    assert((await query.inputValue()) === '', 'Esc 应当清空输入框');
+    await popup.locator('.vocab-row .vocab-count', { hasText: '4 次' }).waitFor({ timeout: 5000 });
+    await popup.screenshot({ path: path.join(shotsDir, 'popup-vocab.png') });
+
+    // 点生词本里的单词：填进输入框再查一次（5 次）
+    await vocabRow.first().locator('.vocab-word').click();
+    assert((await query.inputValue()) === 'hello', '点生词本里的单词应当填进输入框');
+    await popup.locator('.lt-word', { hasText: 'hello' }).waitFor({ timeout: 20000 });
+    await query.press('Escape');
+    await popup.locator('.vocab-row .vocab-count', { hasText: '5 次' }).waitFor({ timeout: 5000 });
+
+    // 单个移除
+    await vocabRow.first().locator('.vocab-remove').click();
+    await popup.locator('.vocab-empty').waitFor({ timeout: 5000 });
+    let stored = await vocabOf();
+    assert(stored && Object.keys(stored).length === 0, `移除后存储里的生词本应当为空：${JSON.stringify(stored)}`);
+    // 再查一次又回到生词本（查词缓存命中，不重复请求）
+    await query.fill('hello');
+    await popup.locator('.lt-word', { hasText: 'hello' }).waitFor({ timeout: 5000 });
+    await query.press('Escape');
+    await popup.locator('.vocab-row .vocab-count', { hasText: '1 次' }).waitFor({ timeout: 5000 });
+    // 清空（确认框自动接受）
+    await popup.locator('.vocab-clear').click();
+    await popup.locator('.vocab-empty').waitFor({ timeout: 5000 });
+    stored = await vocabOf();
+    assert(stored && Object.keys(stored).length === 0, `清空后存储里的生词本应当为空：${JSON.stringify(stored)}`);
+
+    // 句子：回车立即查询，走在线引擎，方向自动判断（句子不进生词本）
     await query.fill('Hello wonderful world');
     await query.press('Enter');
     await popup.locator('.translation', { hasText: '[译] Hello wonderful world' }).waitFor({ timeout: 15000 });
@@ -1196,10 +1237,10 @@ try {
     await query.press('Enter');
     await popup.locator('.translation', { hasText: '[→EN] 今天天气很好' }).waitFor({ timeout: 15000 });
 
-    // Esc 清空，回到只有输入框
+    // Esc 清空，回到只有输入框和空的生词本
     await query.press('Escape');
     assert((await query.inputValue()) === '', 'Esc 应当清空输入框');
-    assert((await popup.locator('#result').textContent()) === '', '清空后不该再有结果');
+    assert((await popup.locator('#result .translation').count()) === 0 && (await popup.locator('.vocab-empty').isVisible()), '清空后不该再有结果，生词本仍为空');
 
     // 齿轮打开设置页（设置页已经开着：应当切到那个标签页，而不是再开一个）
     const pagesBefore = context.pages().length;
@@ -1654,6 +1695,34 @@ try {
       assert(bingCalls.length === panelBefore + 2, `面板应当只重跑一次：${JSON.stringify(bingCalls.slice(panelBefore))}`);
     } finally {
       await page.close();
+    }
+  });
+
+  await step('弹窗加载完立刻自关（Google 登录中转页的样子）：被取消的内容脚本加载不算失败，控制台没有提示', async () => {
+    const src = await context.newPage();
+    const popupUrl = base + '/self-closing';
+    await src.route(base + '/popup-source', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body><script>
+      window.openPopup = () => window.open('${popupUrl}', '_blank', 'width=420,height=320');
+    </script></body></html>` }));
+    await context.route(popupUrl, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body><p>done</p><script>
+      addEventListener('load', () => window.close());
+    </script></body></html>` }));
+    await src.goto(base + '/popup-source');
+    // 监听挂在 context 上：弹窗一创建就能收到控制台消息，赶得上它关闭前的输出
+    const notes = [];
+    const record = page => page.on('console', message => notes.push(`${message.type()}: ${message.text()}`));
+    context.on('page', record);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const opened = context.waitForEvent('page');
+        await src.evaluate(() => window.openPopup());
+        const popup = await opened;
+        await popup.waitForEvent('close', { timeout: 5000 });
+      }
+      assert(!notes.some(text => text.includes('内容脚本加载失败')), `弹窗自关时被取消的加载报了失败：${notes.join(' | ')}`);
+    } finally {
+      context.off('page', record);
+      await src.close();
     }
   });
 

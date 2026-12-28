@@ -116,3 +116,115 @@ body {
 .error {
   color: var(--danger);
 }
+
+/* ---------- 生词本（输入框为空时） ---------- */
+
+.vocab {
+  display: grid;
+  gap: 4px;
+}
+
+.vocab-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 0 10px;
+}
+
+.vocab-clear {
+  all: unset;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.vocab-clear:hover {
+  background: var(--bg-hover);
+  color: var(--danger);
+}
+
+.vocab-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 380px;
+  overflow-y: auto;
+}
+
+.vocab-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 4px;
+  border-radius: 8px;
+}
+
+.vocab-row:hover {
+  background: var(--bg-hover);
+}
+
+.vocab-word {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 4px 6px 10px;
+}
+
+.vocab-term {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.vocab-gloss {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.vocab-count {
+  flex: none;
+  min-width: 36px;
+  text-align: right;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vocab-remove {
+  all: unset;
+  cursor: pointer;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text-faint);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.vocab-remove:hover {
+  background: var(--bg);
+  color: var(--danger);
+}
+
+.vocab-empty {
+  padding: 4px 0;
+}

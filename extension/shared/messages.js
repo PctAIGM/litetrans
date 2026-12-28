@@ -17,6 +17,10 @@ export const MSG = Object.freeze({
   SCREENSHOT_START: 'screenshot:start',
   AI_TEST: 'ai:test',
   AI_MODELS: 'ai:models',
+  // 生词本的写入都在后台排队（见 shared/vocab.js）
+  VOCAB_RECORD: 'vocab:record',
+  VOCAB_REMOVE: 'vocab:remove',
+  VOCAB_CLEAR: 'vocab:clear',
   // 后台 → offscreen 文档
   OCR_RUN: 'ocr:run',
   OCR_PING: 'ocr:ping',

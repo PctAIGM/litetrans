@@ -12,6 +12,7 @@ import { languageLabel } from '../../shared/languages.js';
 import { BuiltinError, createTranslator, isBuiltinSupported } from '../../shared/translate.js';
 import { BUILTIN_ENGINE } from '../../shared/settings.js';
 import { MSG, send } from '../../shared/messages.js';
+import { recordLookup } from '../../shared/vocab.js';
 import { copyText, h } from '../../pages/common/ui.js';
 import { addStyles, ensureMounted, createShadowHost, placeNear } from '../ui.js';
 
@@ -229,6 +230,8 @@ export function createCard({ getSettings, tts }) {
       },
     });
     if (!open || myToken !== token) return;
+    // 结果显示出来了才算查过一次：记进生词本（没查到的不记）
+    if (merged.found) void recordLookup(merged);
     if (!merged.found) {
       paintEmpty(body, merged);
       card.replaceChildren(head, body, buildFoot([aiButton(), workbenchButton()]));
