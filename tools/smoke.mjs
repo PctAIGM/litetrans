@@ -277,12 +277,17 @@ try {
     bingCalls.push({ text, to, from: form.get('fromLang') || '' });
     if (text.includes('Slow original paragraph')) await slowPageResponse;
     if (text === 'Hello from the panel') await slowPanelResponse;
+    // 往返缓存用例：请求还在路上页面就被存进缓存，后台随后会中止这个请求，补发应答会失败，忽略即可
+    const cached = text.includes('Cached page slow paragraph');
+    if (cached) await sleep(800);
     await sleep(30);
-    await route.fulfill({
+    const response = {
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify([{ translations: [{ text: bingMock(text, to), to }], detectedLanguage: { language: /[一-鿿]/.test(text) ? 'zh-Hans' : 'en', score: 1 } }]),
-    });
+    };
+    if (cached) await route.fulfill(response).catch(() => {});
+    else await route.fulfill(response);
   });
 
   /** @type {import('playwright-core').Worker | null} */
@@ -1521,6 +1526,30 @@ try {
     await release.close();
   });
 
+  await step('GitHub 发布页以英文为主、夹着两行中文：仍按英文页面译成中文', async () => {
+    const release = await context.newPage();
+    const url = 'https://github.com/example/app/releases/tag/v-mixed';
+    await release.route(url, (route) => route.fulfill({ contentType: 'text/html', body: `
+      <!doctype html><html lang="en"><main><h1>OpenIDEA v0.1.64-nightly.20261227</h1>
+      <div class="markdown-body" data-test-selector="body-content"><h2>What's Changed</h2><ul>
+      <li>fix(core): satisfy clippy in the elevated launch wait on Windows</li>
+      <li>feat(agents): 支持 Copilot 登录指定企业主机</li>
+      <li>feat(debug): 支持发现并附加团结引擎编辑器进程</li>
+      <li>fix(debugger): keep the IDE usable beside the Evaluate dialog</li></ul></div></main></html>` }));
+    await release.goto(url);
+    const w = await sw();
+    const id = await w.evaluate(async (url) => (await chrome.tabs.query({ url }))[0].id, url);
+    const before = bingCalls.length;
+    await until('内容脚本就绪', () => w.evaluate((id) => chrome.tabs.sendMessage(id, {type:'debug:state'}).then(r => r?.ok, () => false), id));
+    await w.evaluate((id) => chrome.tabs.sendMessage(id, {type:'page:toggle', engineId:'bing', mode:'replace'}), id);
+    await release.locator('li').filter({ hasText: '[译] fix(core)' }).waitFor({ timeout: 5000 });
+    const state = (await w.evaluate((id) => chrome.tabs.sendMessage(id, {type:'debug:state'}), id)).data.page;
+    assert(state.source === 'en' && state.target === 'zh-Hans', `两行中文不能把英文页面判成中文：${JSON.stringify(state)}`);
+    const calls = bingCalls.slice(before);
+    assert(calls.length >= 1 && calls.every((c) => c.to === 'zh-Hans'), `请求的目标语言不对：${JSON.stringify(calls)}`);
+    await release.close();
+  });
+
   await step('慢请求期间滚动、卸载并重建段落：新视口继续翻译，旧文只发一次', async () => {
     const list = await context.newPage();
     const url = base + '/scroll-test';
@@ -1573,6 +1602,58 @@ try {
       release();
       slowPageResponse = undefined;
       await list.close();
+    }
+  });
+
+  await step('页面进往返缓存时在途请求被掐断：退回来后自动重发并翻完，不停也不报错', async () => {
+    const page = await context.newPage();
+    const url = base + '/bfcache-test';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `
+      <!doctype html><html lang="en"><p id="slow">Cached page slow paragraph.</p><p id="fast">Fast paragraph.</p></html>` }));
+    await page.goto(url);
+    const w = await sw();
+    const id = await w.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, url);
+    const message = type => w.evaluate(([id, type]) => chrome.tabs.sendMessage(id, {type, engineId:'bing', mode:'replace'}), [id, type]);
+    const lifecycle = (type) => page.evaluate((type) => window.dispatchEvent(new PageTransitionEvent(type, { persisted: true })), type);
+    await until('内容脚本就绪', () => message('debug:state').then(r => r?.ok, () => false));
+    try {
+      const before = bingCalls.length;
+      await message('page:toggle');
+      await until('请求已发出', async () => bingCalls.length > before);
+      // 往返缓存（Playwright 默认关着）用合成的 pagehide / pageshow 模拟：Chrome 会关掉端口，却只给网页派发 pagehide
+      await lifecycle('pagehide');
+      await sleep(300);
+      const paused = (await message('debug:state')).data.page;
+      assert(paused.active && paused.translating, `进缓存期间应保持翻译状态：${JSON.stringify(paused)}`);
+      assert(bingCalls.length === before + 1, `进缓存期间不该重发请求：${JSON.stringify(bingCalls.slice(before))}`);
+      await lifecycle('pageshow');
+      await page.locator('#slow', { hasText: '[译] Cached page slow paragraph.' }).waitFor({ timeout: 5000 });
+      await page.locator('#fast', { hasText: '[译] Fast paragraph.' }).waitFor({ timeout: 5000 });
+      assert(bingCalls.length === before + 2, `应当只重发一次：${JSON.stringify(bingCalls.slice(before))}`);
+      const done = (await message('debug:state')).data.page;
+      assert(done.active && !done.translating && done.done === done.total, `应当翻译完成：${JSON.stringify(done)}`);
+      // 翻译面板同理：被掐断的翻译在退回来后自动重跑
+      await page.evaluate(() => {
+        const range = document.createRange();
+        range.selectNodeContents(document.getElementById('slow'));
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      const opened = await message('workbench:toggle');
+      assert(opened?.ok && opened.data?.open, `面板没有打开：${JSON.stringify(opened)}`);
+      const panelBefore = bingCalls.length;
+      await w.evaluate((id) => { void chrome.tabs.sendMessage(id, { type: 'debug:state', action: 'retranslate' }); }, id);
+      await until('面板请求已发出', async () => bingCalls.length > panelBefore);
+      await lifecycle('pagehide');
+      await lifecycle('pageshow');
+      await until('面板自动重跑并完成', async () => {
+        const panel = (await message('debug:state')).data.workbench;
+        return !panel.busy && panel.result.endsWith('Cached page slow paragraph.');
+      }, 6000);
+      assert(bingCalls.length === panelBefore + 2, `面板应当只重跑一次：${JSON.stringify(bingCalls.slice(panelBefore))}`);
+    } finally {
+      await page.close();
     }
   });
 

@@ -108,6 +108,13 @@ export async function* streamRequest(type, payload = {}, { signal } = {}) {
     }
     notify();
   };
+  // 页面要进往返缓存（点链接跳走再后退）：Chrome 会关掉端口，却不给网页这一侧派发 onDisconnect，
+  // 不主动收尾的话这条流会永远挂着。自己先断开，按中断处理
+  const onPageHide = (/** @type {PageTransitionEvent} */ event) => {
+    if (!event.persisted) return;
+    failure = new MessageError('页面进入了往返缓存，和后台的连接已断开', 'BFCACHE');
+    onAbort();
+  };
   if (signal) {
     if (signal.aborted) {
       port.disconnect();
@@ -115,6 +122,7 @@ export async function* streamRequest(type, payload = {}, { signal } = {}) {
     }
     signal.addEventListener('abort', onAbort, { once: true });
   }
+  globalThis.addEventListener?.('pagehide', onPageHide);
   try {
     port.postMessage({ type, payload });
     for (;;) {
@@ -135,6 +143,7 @@ export async function* streamRequest(type, payload = {}, { signal } = {}) {
     }
   } finally {
     if (signal) signal.removeEventListener('abort', onAbort);
+    globalThis.removeEventListener?.('pagehide', onPageHide);
     if (!closed) port.disconnect();
   }
 }

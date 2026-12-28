@@ -123,22 +123,32 @@ export function looksTraditional(text) {
  * 按字符集粗略判断语言：中（分简繁）、日、韩、俄、阿拉伯、泰。
  * 拉丁字母分不出英 / 法 / 德……所以不算“判断出来”，返回空字符串（只有数字和符号时也是空）——
  * 调用方据此只在有把握时才切换翻译方向。
+ *
+ * 一种文字得成“气候”才算数：非拉丁文字少于拉丁字母的 `minRatio` 倍就返回空——英文发布说明里
+ * 夹两行中文，不能据此把整页判成中文页面、改译成英文。其他文字之间也看谁多：导航栏里的
+ * “한국어”只有三个字，压不过满页汉字。
  * @param {string} text
+ * @param {number} [minRatio] 非拉丁文字至少要有拉丁字母的多少倍。短文本里中文夹着产品名、代码名
+ *   很常见，默认一半就算；整页翻译传 1（不比拉丁字母少才认），因为还有页面声明的语言兜底
  */
-export function guessLanguage(text) {
+export function guessLanguage(text, minRatio = 0.5) {
   const s = String(text || '');
   if (!/\p{L}/u.test(s)) return '';
   const count = (re) => (s.match(re) || []).length;
   const kana = count(/[\u3040-\u30ff]/g);
   const hangul = count(/[\uac00-\ud7af]/g);
   const han = count(/[\u3400-\u9fff\uf900-\ufaff]/g);
+  const cyrillic = count(/[\u0400-\u04ff]/g);
+  const arabic = count(/[\u0600-\u06ff]/g);
+  const thai = count(/[\u0e00-\u0e7f]/g);
+  const others = kana + hangul + han + cyrillic + arabic + thai;
+  if (!others || others < count(/\p{Script=Latin}/gu) * minRatio) return '';
   if (kana && kana * 4 >= han) return 'ja';
-  if (hangul) return 'ko';
-  if (han) return looksTraditional(s) ? 'zh-Hant' : 'zh-Hans';
-  if (count(/[\u0400-\u04ff]/g)) return 'ru';
-  if (count(/[\u0600-\u06ff]/g)) return 'ar';
-  if (count(/[\u0e00-\u0e7f]/g)) return 'th';
-  return '';
+  /** @type {[string, number][]} */
+  const families = [['ko', hangul], ['zh', han], ['ru', cyrillic], ['ar', arabic], ['th', thai]];
+  const [dominant] = families.reduce((a, b) => (b[1] > a[1] ? b : a));
+  if (dominant === 'zh') return looksTraditional(s) ? 'zh-Hant' : 'zh-Hans';
+  return dominant;
 }
 
 /**

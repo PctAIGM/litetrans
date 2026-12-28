@@ -77,6 +77,19 @@ export function createPageTranslator({ getSettings, indicator }) {
   const stats = { reason: '', fallback: 0, requests: 0, active: 0, retries: 0, chars: 0, cached: 0, failed: 0 };
   const report = () => indicator.showProgress(state.done, state.total, state.profile ? stats : undefined);
 
+  // 页面进往返缓存（点链接跳走）期间不发请求：Chrome 会关掉端口却不通知网页这一侧，发了也白发
+  // （见 shared/messages.js）；后退回来再接着发。监听要在建翻译器时就挂上，保证比各条流的 pagehide 先触发
+  let suspended = false;
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) suspended = true;
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && suspended) {
+      suspended = false;
+      pump();
+    }
+  });
+
   // ---------- 注册 ----------
 
   function register(list) {
@@ -331,7 +344,7 @@ export function createPageTranslator({ getSettings, indicator }) {
 
   function flush() {
     flushTimer = 0;
-    if (!state.active) return;
+    if (!state.active || suspended) return;
     const online = state.engineId === ONLINE_ENGINE;
     const limit = state.translator ? state.translators.length : online ? 4 : SEGMENT_CONCURRENCY;
     state.queue.sort((a, b) => a.priority - b.priority);
@@ -386,6 +399,29 @@ export function createPageTranslator({ getSettings, indicator }) {
   const BUILTIN_INSTANCES = 3;
   let builtinFailures = 0;
 
+  /** 流被掐断后，同一段文字最多重发几次 */
+  const MAX_RESENDS = 1;
+
+  /**
+   * 流没走到头就断了（页面被存进往返缓存、后台重启、接口出错）：还没完成的段放回队列重发，
+   * 这样从往返缓存退回来时翻译能接着跑完，而不是整轮报失败。重发过还不行的段按失败处理。
+   * @returns {number} 重排了几段
+   */
+  function resend(jobs) {
+    let resent = 0;
+    for (const job of jobs) {
+      if (job.queued || state.pending.get(job.text) !== job) continue;
+      job.resent = (job.resent || 0) + 1;
+      if (job.resent > MAX_RESENDS) finish(job, '', true);
+      else {
+        job.queued = true;
+        state.queue.push(job);
+        resent++;
+      }
+    }
+    return resent;
+  }
+
   async function runBatch(batch, translator, context) {
     state.inflight++;
     if (translator) busyTranslators.add(translator);
@@ -394,6 +430,9 @@ export function createPageTranslator({ getSettings, indicator }) {
     const online = state.engineId === ONLINE_ENGINE;
     const controller = new AbortController();
     state.aborters.add(controller);
+    // 流有没有走到头（收到 result）；这批里还没报完的在途请求数（被掐断时要从统计里扣掉）
+    let settled = false;
+    let activeSeen = 0;
     try {
       if (translator) {
         const out = await builtinTranslate(translator, batch[0].text, { signal: controller.signal });
@@ -439,6 +478,7 @@ export function createPageTranslator({ getSettings, indicator }) {
         if (event.type === 'incomplete' && !stats.reason) stats.reason = '译文缺失或格式不匹配';
         if (event.type === 'request') {
           stats.active += event.active ? 1 : -1;
+          activeSeen += event.active ? 1 : -1;
           if (event.active) stats.requests++;
           if (event.retry) stats.retries++;
           report();
@@ -446,22 +486,30 @@ export function createPageTranslator({ getSettings, indicator }) {
         if (event.type === 'item' && batch[event.index]) {
           finish(batch[event.index], event.text, event.failed);
         }
-        if (event.type === 'result') batch.forEach((job, i) => finish(job, event.results?.[i]));
+        if (event.type === 'result') {
+          settled = true;
+          batch.forEach((job, i) => finish(job, event.results?.[i]));
+        }
       }
     } catch (err) {
       if (stale() || controller.signal.aborted) return;
       if (translator) {
         if (++builtinFailures >= 10) return stopWith(`内置翻译连续失败：${err?.message || err}`);
         await new Promise(resolve => setTimeout(resolve, 300 * builtinFailures));
-      } else {
+      } else if (!resend(batch)) {
         return stopWith(`${online ? '在线翻译失败' : 'AI 翻译失败'}：${err.message}`);
       }
     } finally {
       state.aborters.delete(controller);
       if (!stale()) {
-        for (const job of batch) finish(job, '');
         state.inflight--;
         if (translator) busyTranslators.delete(translator);
+        // 没收到 result 就断了：catch 里已经重排过的段跳过，其余（流悄悄关掉、没抛错）在这里重排
+        if (!translator && !settled) {
+          stats.active -= activeSeen;
+          resend(batch);
+        }
+        for (const job of batch) if (!job.queued) finish(job, '');
         if (!flushTimer) flush();
       }
     }
@@ -529,11 +577,12 @@ export function createPageTranslator({ getSettings, indicator }) {
     report();
 
     // 页面语言：按字符集粗判，判断不出再看页面自己声明的。不用 Chrome 的语种识别——它的模型组件
-    // 要联网下载，下载不了时会一直等着，整页翻译就迟迟不动
+    // 要联网下载，下载不了时会一直等着，整页翻译就迟迟不动。
+    // 粗判从严（汉字不比拉丁字母少才认中文）：英文页面夹两行中文很常见，判成中文就会整页改译成英文
     const roots = translationRoots(document, location);
     const sample = roots.map((root) => sampleText(root)).join(' ').trim();
     const declared = normalize(document.documentElement.lang);
-    const guess = guessLanguage(sample) || declared;
+    const guess = guessLanguage(sample, 1) || declared;
     state.source = guess;
     // 中文页面遇上“译成中文”就译成英文；判断不出语言时按设置的目标语言来
     state.target = resolveTarget(guess, settings.targetLanguage, settings.altTargetLanguage);

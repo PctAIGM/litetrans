@@ -360,7 +360,14 @@ export function createWorkbenchPanel(root, { getSettings, ocr, speak, stopSpeaki
     return source;
   }
 
+  // 翻译进行中页面进了往返缓存（点链接跳走）：流会被掐断。后退回来（pageshow）时自动重跑
+  let retryOnPageshow = false;
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && retryOnPageshow) translate();
+  });
+
   async function translate() {
+    retryOnPageshow = false;
     const text = sourceEl.value.trim();
     if (!text) {
       setStatus('请先输入要翻译的文字', 'err');
@@ -407,6 +414,7 @@ export function createWorkbenchPanel(root, { getSettings, ocr, speak, stopSpeaki
       }
     } catch (err) {
       if (myToken !== token) return;
+      retryOnPageshow = err.code === 'BFCACHE';
       showResult(`翻译失败：${err.message}`, true);
       setStatus(`翻译失败 · ${label}`, 'err');
     } finally {

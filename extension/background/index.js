@@ -303,17 +303,33 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (message) => {
     const { type, payload = {} } = message || {};
     const controller = new AbortController();
-    port.onDisconnect.addListener(() => controller.abort());
+    let connected = true;
+    port.onDisconnect.addListener(() => {
+      // 页面被存进往返缓存（点链接跳走）时 Chrome 会主动关掉端口，原因放在 lastError 里；
+      // 读一下，否则扩展页会记一条“未检查的 runtime.lastError”
+      void chrome.runtime.lastError;
+      connected = false;
+      controller.abort();
+    });
+    const post = (event) => {
+      if (!connected) return;
+      try {
+        port.postMessage(event);
+      } catch {
+        // 端口刚被关掉，onDisconnect 还没派发
+        connected = false;
+      }
+    };
     try {
       for await (const event of runStream(type, payload, controller.signal)) {
         if (controller.signal.aborted) break;
-        port.postMessage(event);
+        post(event);
       }
-      port.postMessage({ type: 'done' });
+      if (!controller.signal.aborted) post({ type: 'done' });
     } catch (err) {
-      if (!controller.signal.aborted) port.postMessage({ type: 'error', message: err?.message || String(err) });
+      if (!controller.signal.aborted) post({ type: 'error', message: err?.message || String(err) });
     } finally {
-      port.disconnect();
+      if (connected) port.disconnect();
     }
   });
 });

@@ -50,6 +50,27 @@ test('按字符集粗判语言', () => {
   assert.equal(looksTraditional('這個'), true);
 });
 
+test('混排：一种文字得成气候才算判断出来', () => {
+  // 英文发布说明里夹两行中文（l0ng-ai/openidea 发布页的样本比例：1451 个拉丁字母、26 个汉字）
+  const release = "OpenIDEA v0.1.64-nightly.20261227 What's Changed fix(core): satisfy clippy in the elevated launch wait on Windows by @audichuang in #14182 " +
+    'test(index): cover changes made between start-up and the snapshot write by @santoro-mariano in #14064 ' +
+    'fix(search): replace once in a file of two content roots by @audichuang in #14209 ' +
+    'feat(agents): 支持 Copilot 登录指定企业主机 by @gggtttfff in #14208';
+  assert.equal(guessLanguage(release), '');
+  assert.equal(guessLanguage('The word 支持 means support.'), '');
+  assert.equal(guessLanguage('The greeting こんにちは世界 means hello'), '');
+  // 短文本里中文夹着产品名、代码名很常见：汉字有拉丁字母的一半就算中文
+  assert.equal(guessLanguage('轻译是一个 Chrome 浏览器扩展，支持划词查词和整页翻译。'), 'zh-Hans');
+  assert.equal(guessLanguage('用 TypeScript 重写了设置页面。'), 'zh-Hans');
+  // 整页翻译要求汉字不比拉丁字母少：页面还有自己声明的语言兜底，翻错方向整页都白翻
+  assert.equal(guessLanguage('用 TypeScript 重写了设置页面。', 1), '');
+  assert.equal(guessLanguage('轻译是一个 Chrome 浏览器扩展，支持划词查词和整页翻译。', 1), 'zh-Hans');
+  assert.equal(guessLanguage(release, 1), '');
+  // 导航栏里的“한국어”只有三个字，压不过满页汉字；韩文页面里带几个汉字也还是韩语
+  assert.equal(guessLanguage('指南 快速上手 TypeScript 工具链 한국어 简体中文的页面内容，用来验证语言判断。'), 'zh-Hans');
+  assert.equal(guessLanguage('안녕하세요 반갑습니다 漢字'), 'ko');
+});
+
 test('翻译方向：原文和目标语言相同时改译成第二目标语言', () => {
   // 中文 → 英文（目标语言是中文，第二目标语言是英文）
   assert.equal(resolveTarget('zh-Hans', 'zh-Hans', 'en'), 'en');
