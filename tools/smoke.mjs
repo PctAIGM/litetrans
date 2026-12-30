@@ -401,7 +401,7 @@ try {
     await w.evaluate(() => chrome.contextMenus.update('lt-image', {}));
   });
 
-  await step('本地 OCR 冷启动：中英文混排识别且没有参数告警', async () => {
+  await step('本地 OCR 冷启动：中英文混排识别且没有参数告警；折行的段落接成一段、标题和列表各成一段', async () => {
     // 自动化工具不会把后台 offscreen 文档当作普通标签页，单独加载同一入口捕获 Worker 输出。
     const ocrPage = await context.newPage();
     const warnings = [];
@@ -412,24 +412,41 @@ try {
       await ocrPage.goto(`chrome-extension://${extensionId}/pages/offscreen/index.html`);
       const result = await ocrPage.evaluate(async () => {
         const { localOcr, releaseOcr } = await import('./ocr.js');
-        const canvas = document.createElement('canvas');
-        canvas.width = 850;
-        canvas.height = 180;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = 'white';
-        ctx.fillRect(0, 0, 850, 180);
-        ctx.fillStyle = 'black';
-        ctx.font = '46px "Microsoft YaHei", sans-serif';
-        ctx.fillText('中文图片翻译测试', 28, 70);
-        ctx.fillText('English translation 123', 28, 145);
+        const draw = (lines) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 1300;
+          canvas.height = lines.length * 70 + 40;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = 'white';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.fillStyle = 'black';
+          ctx.textBaseline = 'top';
+          lines.forEach(([text, y, font]) => { ctx.font = font; ctx.fillText(text, 28, y); });
+          return canvas.toDataURL();
+        };
         try {
-          return await localOcr(canvas.toDataURL());
+          const mixed = await localOcr(draw([
+            ['中文图片翻译测试', 20, '46px "Microsoft YaHei", sans-serif'],
+            ['English translation 123', 95, '46px "Microsoft YaHei", sans-serif'],
+          ]));
+          const article = await localOcr(draw([
+            ['部署优化实践', 20, 'bold 40px "Microsoft YaHei", sans-serif'],
+            ['随着深度学习模型在各类业务场景中的广泛落地，如何把训练好的模型高效地部署到生产环境，', 100, '28px "Microsoft YaHei", sans-serif'],
+            ['已经成为工程团队必须面对的问题。', 144, '28px "Microsoft YaHei", sans-serif'],
+            ['• 量化：把浮点权重转换成低精度表示，显著减小模型体积。', 210, '28px "Microsoft YaHei", sans-serif'],
+          ]));
+          return { mixed, article };
         } finally {
           releaseOcr();
         }
       });
       assert(!warnings.length, 'OCR 初始化产生告警：' + warnings.join(' | '));
-      assert(result.includes('中文图片翻译') && result.includes('English translation 123'), '混排识别异常：' + result);
+      assert(result.mixed.includes('中文图片翻译') && result.mixed.includes('English translation 123'), '混排识别异常：' + result.mixed);
+      // 版式：标题单独一段，两行折行的正文接成一段（中间没有换行），列表项在最后
+      const paras = result.article.split('\n\n');
+      assert(paras.length === 3 && paras[0].includes('部署优化实践'), '标题没有单独成段：' + JSON.stringify(result.article));
+      assert(!paras[1].includes('\n') && paras[1].includes('随着深度学习模型') && paras[1].includes('已经成为工程团队必须面对的问题'), '折行的段落没有接成一段：' + JSON.stringify(result.article));
+      assert(/^[•。.“"*]?\s?量化\s*[:：]\s?把浮点权重/.test(paras[2]), '列表项识别异常：' + JSON.stringify(result.article));
     } finally {
       await ocrPage.close();
     }

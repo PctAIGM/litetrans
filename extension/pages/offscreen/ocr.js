@@ -2,9 +2,12 @@
  * 本地离线 OCR：Tesseract.js 随扩展打包（vendor/tesseract），不联网、不花钱，中英文一起识别。
  * 只在 offscreen 文档里跑（内容脚本所在的页面不一定允许开 Worker / 跑 wasm），经后台调用。
  * 识别引擎初始化一次后复用。
+ *
+ * 识别结果的版式（分栏、段落、列表、表格）由 shared/ocr-layout.js 按词框坐标重建，这里只负责图片和 Tesseract。
  */
 
 import { tidyOcrText } from '../../shared/text.js';
+import { recognizeLayout } from '../../shared/ocr-layout.js';
 
 /** tesseract.min.js 由 index.html 用普通 <script> 引入，挂在全局 */
 const lib = () => /** @type {any} */ (globalThis).Tesseract;
@@ -18,6 +21,16 @@ const STATUS_LABELS = {
   'initializing api': '初始化识别引擎…',
   'recognizing text': '识别文字中',
 };
+const PARAMS = {
+  // 自动版面分析：分栏、侧栏各走各的。默认的单块模式会把两栏串成一行
+  tessedit_pageseg_mode: '3',
+  // Tesseract 的表格检测会把侧栏、表格整个标成「公式」并把单元格并成一行；关掉后由版式重建自己拼表格
+  textord_tabfind_find_tables: '0',
+  // 给定分辨率，省得它按图片尺寸猜一遍（猜的结果会打到控制台，看起来像告警）
+  user_defined_dpi: '300',
+};
+// 只要带坐标的块结构，文本由版式重建拼
+const OUTPUT = { text: false, blocks: true };
 
 /** @type {any} */
 let worker = null;
@@ -40,11 +53,34 @@ async function boot(onProgress) {
   });
 }
 
+function drawCanvas(source, width, height, filter = 'none') {
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.filter = filter;
+  ctx.drawImage(source, 0, 0, width, height);
+  return canvas;
+}
+
+/** 图里彩色像素多不多（聊天截图的气泡、幻灯片的底色）。看一张缩略图就够了。 */
+function isColorful(canvas) {
+  const scale = Math.min(1, 400 / Math.max(canvas.width, canvas.height));
+  const probe = drawCanvas(canvas, Math.max(1, Math.round(canvas.width * scale)), Math.max(1, Math.round(canvas.height * scale)));
+  const { data } = probe.getContext('2d').getImageData(0, 0, probe.width, probe.height);
+  let colored = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 48) colored += 1;
+  }
+  return colored > (data.length / 4) * 0.015;
+}
+
 /**
  * 识别一张图片里的文字（中英文）。
  * @param {string} image 图片的 data URL
  * @param {{ onProgress?: (info: { status: string, progress: number }) => void, signal?: AbortSignal }} [options]
- * @returns {Promise<string>} 识别出的文字（已去掉汉字间多余的空格）
+ * @returns {Promise<string>} 按阅读顺序、分段落好的文字
  */
 export async function localOcr(image, { onProgress, signal } = {}) {
   if (signal?.aborted) throw new Error('已取消');
@@ -74,11 +110,27 @@ export async function localOcr(image, { onProgress, signal } = {}) {
     signal.addEventListener('abort', onAbort, { once: true });
   }
   try {
+    const bitmap = await createImageBitmap(await (await fetch(image)).blob());
+    let color;
+    let gray;
+    try {
+      color = drawCanvas(bitmap, bitmap.width, bitmap.height);
+      // 转灰度再识别：彩色底上的字（微信的绿色气泡）Tesseract 会整块当成图片丢掉
+      gray = drawCanvas(bitmap, bitmap.width, bitmap.height, 'grayscale(1)');
+    } finally {
+      bitmap.close();
+    }
     // 没传 signal 时只等识别本身（Promise.race 里放一个 null 会立刻以 null 结束）
-    const jobs = [current.recognize(image)];
-    if (cancelled) jobs.push(cancelled);
-    const { data } = await Promise.race(jobs);
-    return tidyOcrText(data?.text || '');
+    const recognize = async ({ variant, factor, rectangle }) => {
+      const base = variant === 'gray' ? gray : color;
+      const source = factor > 1 ? drawCanvas(base, Math.round(base.width * factor), Math.round(base.height * factor)) : base;
+      const jobs = [current.recognize(source, { ...PARAMS, ...(rectangle ? { rectangle } : {}) }, OUTPUT)];
+      if (cancelled) jobs.push(cancelled);
+      const { data } = await Promise.race(jobs);
+      return data.blocks;
+    };
+    const { text } = await recognizeLayout({ size: color, colorful: isColorful(color), recognize });
+    return tidyOcrText(text);
   } finally {
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
